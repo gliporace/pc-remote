@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/pc-remote/pc-remote.py "$@"

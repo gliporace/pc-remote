@@ -1,0 +1,157 @@
+package org.pcremote.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Drives the app against the real service, started with "tests/test_service.py --serve DIRECTORY".
+ * The app runs in Italian here, which also checks the translation.
+ * Skipped unless PC_REMOTE_DIRECTORY is set to that directory.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "it-w411dp-h891dp-xhdpi")
+class AppTest {
+    private val directory: String? = System.getenv("PC_REMOTE_DIRECTORY")
+    private val compose = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule { base, _ ->
+        object : org.junit.runners.model.Statement() {
+            override fun evaluate() {
+                assumeTrue(directory != null)
+                base.evaluate()
+            }
+        }
+    }.around(compose)
+
+    private fun waitUntil(condition: () -> Boolean) = compose.waitUntil(15_000) {
+        // The clock of Android doesn't advance by itself, delays in the view model would never end
+        shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+        condition()
+    }
+
+    private fun waitFor(text: String) =
+        waitUntil { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun click(text: String) {
+        waitUntil { compose.onAllNodes(hasText(text) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        val node = compose.onAllNodes(hasText(text) and hasClickAction()).onLast()
+        runCatching { node.performScrollTo() } // not everything is in a scrollable page
+        node.performClick()
+    }
+
+    private fun shot(name: String) {
+        compose.waitForIdle()
+        val view = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(bitmap)) }
+        File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun remote() {
+        androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(10, TimeUnit.SECONDS)
+        click("Aggiungi un computer")
+        compose.onNode(hasSetTextAction()).performTextInput("127.0.0.1:18770")
+        click("Continua")
+        waitFor("compaia lo stesso codice")
+        // Both show the same code
+        val file = File(directory, "code")
+        waitUntil { file.exists() && file.length() > 0 }
+        waitFor(file.readText())
+        shot("1-code")
+        File(directory, "accept").createNewFile()
+
+        waitFor("Questo nome vale solo")
+        compose.onNode(hasSetTextAction()).performTextReplacement("Salotto")
+        click("Salva")
+        waitFor("App allowed")
+        shot("2-details")
+        click("App allowed")
+        waitFor("App allowed avviato")
+
+        click("Spegni")
+        waitFor("Spegnere Salotto?")
+        click("Annulla")
+        compose.onAllNodes(hasText("Si spegne", substring = true)).assertCountEquals(0)
+        click("Spegni")
+        waitFor("Spegnere Salotto?")
+        click("Spegni")
+        waitFor("Si spegne tra")
+        shot("3-pending")
+        click("Annulla")
+        waitUntil { compose.onAllNodes(hasText("Si spegne", substring = true)).fetchSemanticsNodes().isEmpty() }
+        click("Sospendi")
+        waitFor("Sospendere Salotto?")
+        click("Sospendi")
+        waitUntil { File(directory, "suspend").exists() }
+        assert(!File(directory, "shutdown").exists())
+
+        waitFor("Processore")
+        waitFor("Acceso da")
+        waitFor("2 aggiornamenti disponibili")
+        waitFor("1 di sicurezza")
+        click("Mostra l’elenco")
+        waitFor("libexample 1.2-3")
+        shot("5-updates")
+        click("Installa")
+        waitFor("Installare tutti gli aggiornamenti?")
+        click("Installa")
+        waitFor("Installazione…")
+        compose.onNode(hasText("Spegni") and hasClickAction()).assertIsNotEnabled()
+        shot("6-installing")
+        waitFor("È tutto aggiornato")
+        compose.onNode(hasText("Spegni") and hasClickAction()).assertIsEnabled()
+
+        compose.onNodeWithContentDescription("Indietro").performClick()
+        waitFor("Acceso")
+        shot("4-home")
+
+        // Turned off: the address is this computer, so it still answers to ping
+        val udp = java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1")).apply { soTimeout = 5000 }
+        val app = androidx.lifecycle.ViewModelProvider(compose.activity)[AppViewModel::class.java]
+        app.wakePort = udp.localPort
+        assertEquals(WakeAddress("02:00:00:aa:bb:cc", "127.0.0.1"), app.computers.single().wake)
+        click("Salotto")
+        File(directory, "off").createNewFile()
+        waitFor("Acceso, ma PC Remote non risponde")
+        shot("7-off")
+        click("Accendi")
+        waitFor("Accensione in corso")
+        val packet = java.net.DatagramPacket(ByteArray(200), 200)
+        udp.use { it.receive(packet) }
+        assertEquals("ff".repeat(6) + "020000aabbcc".repeat(16), packet.data.copyOf(packet.length).toHex())
+        shot("8-waking")
+        File(directory, "on").createNewFile()
+        waitFor("Processore")
+        waitUntil { app.waking.isEmpty() }
+        // Nothing answers at this address, which is reserved for documentation
+        assertEquals(false, kotlinx.coroutines.runBlocking { answersPing("192.0.2.1") })
+
+        // Another certificate at the same address isn't trusted
+        val model = androidx.lifecycle.ViewModelProvider(compose.activity)[AppViewModel::class.java]
+        val computer = model.computers.single()
+        val impostor = computer.copy(fingerprint = "00".repeat(32))
+        val error = kotlinx.coroutines.runBlocking { runCatching { Api(impostor).state() }.exceptionOrNull() }
+        assertEquals("unexpected certificate", generateSequence(error) { it.cause }.last().message)
+        // The computers are remembered
+        assertEquals(model.computers, AppViewModel(compose.activity.application).computers)
+    }
+}

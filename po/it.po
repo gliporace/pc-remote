@@ -1,0 +1,99 @@
+msgid ""
+msgstr ""
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Could not start on port %d: %s"
+msgstr "Impossibile avviare il servizio sulla porta %d: %s"
+
+msgid "The computer is about to restart"
+msgstr "Il computer sta per riavviarsi"
+
+msgid "The computer is about to turn off"
+msgstr "Il computer sta per spegnersi"
+
+msgid "Requested by %s. Save your work, or cancel."
+msgstr "Richiesto da %s. Salva il tuo lavoro oppure annulla."
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Allow paired phones to control this computer"
+msgstr "Consenti ai telefoni abbinati di controllare questo computer"
+
+msgid "Pair a phone"
+msgstr "Abbina un telefono"
+
+msgid "Yes, pair it"
+msgstr "Sì, abbina"
+
+msgid "No, it's different"
+msgstr "No, è diverso"
+
+msgid "Paired phones"
+msgstr "Telefoni abbinati"
+
+msgid "Applications which can be started"
+msgstr "Applicazioni avviabili"
+
+msgid "Add an application"
+msgstr "Aggiungi un'applicazione"
+
+msgid "Address: %s"
+msgstr "Indirizzo: %s"
+
+msgid "Disabled"
+msgstr "Disattivato"
+
+msgid "Applications"
+msgstr "Applicazioni"
+
+msgid "Turn off"
+msgstr "Spegnimento"
+
+msgid "None"
+msgstr "Nessuno"
+
+msgid "Remove"
+msgstr "Rimuovi"
+
+msgid "The time is over."
+msgstr "Il tempo è scaduto."
+
+msgid "Open the app on your phone and choose this computer (%d seconds left)."
+msgstr "Apri l'app sul telefono e scegli questo computer (ancora %d secondi)."
+
+msgid "Does %s show this code?"
+msgstr "%s mostra questo codice?"
+
+msgid "The phone has been paired."
+msgstr "Il telefono è stato abbinato."
+
+msgid "The phone wasn't paired."
+msgstr "Il telefono non è stato abbinato."
+
+msgid "Add"
+msgstr "Aggiungi"
+
+msgid "Installing updates"
+msgstr "Installazione degli aggiornamenti"
+
+msgid "Requested by %s. Don't turn off the computer."
+msgstr "Richiesta da %s. Non spegnere il computer."
+
+msgid "Allow phones to install updates"
+msgstr "Consenti ai telefoni di installare gli aggiornamenti"
+
+msgid "Updates"
+msgstr "Aggiornamenti"
+
+msgid "Allow phones to turn on this computer"
+msgstr "Consenti ai telefoni di accendere questo computer"
+
+msgid "Wake-on-LAN must be enabled in the BIOS too. Then open this computer in the app once."
+msgstr "Wake-on-LAN deve essere attivo anche nel BIOS. Poi apri una volta questo computer nell'app."
+
+msgid "It needs a wired connection with Wake-on-LAN."
+msgstr "Serve una connessione via cavo con Wake-on-LAN."

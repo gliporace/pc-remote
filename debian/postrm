@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Not on upgrade
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -rf /etc/pc-remote
+fi

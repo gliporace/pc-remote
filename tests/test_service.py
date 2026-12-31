@@ -1,0 +1,453 @@
+#!/usr/bin/python3
+"""
+Runs the real service with temporary settings and power management faked.
+Needs a display. Use its own bus, so it doesn't meet the installed service:
+
+    dbus-run-session -- tests/test_service.py [directory of the code]
+    dbus-run-session -- tests/test_service.py --serve DIRECTORY   (for the test of the Android app)
+"""
+import http.client
+import hashlib
+import json
+import os
+import re
+import runpy
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+os.environ["PC_REMOTE_DRY_RUN"] = "1"  # never turn off the computer running the tests
+TMP = tempfile.mkdtemp(prefix="pc-remote-test")
+os.environ["XDG_CONFIG_HOME"] = TMP + "/config"
+os.environ["XDG_DATA_HOME"] = TMP + "/data"
+SERVE = sys.argv[2] if sys.argv[1:2] == ["--serve"] else None
+CODE = sys.argv[1] if len(sys.argv) == 2 else str(Path(__file__).resolve().parents[1] / "usr/lib/pc-remote")
+PORT = 18770
+
+os.makedirs(TMP + "/data/applications")
+os.makedirs(TMP + "/config/pc-remote")
+for app in ("allowed", "other"):
+    with open(f"{TMP}/data/applications/{app}.desktop", "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName=App {app}\nExec=touch {TMP}/{app}-started\nIcon=utilities-terminal\n")
+with open(TMP + "/config/pc-remote/config.json", "w") as f:
+    json.dump({"enabled": True, "port": PORT, "apps": ["allowed.desktop", "missing.desktop"]}, f)
+
+sys.path.insert(0, CODE)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib
+import server
+import service
+from service import on_main
+
+import updates
+import wake
+
+module = runpy.run_path(CODE + "/pc-remote.py", run_name="pc_remote")
+failures = 0
+token = None
+
+
+def check(name, condition, info=""):
+    global failures
+    failures += not condition
+    print("OK  " if condition else "FAIL", name, "" if condition else info, flush=True)
+
+
+def connect():
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return http.client.HTTPSConnection("127.0.0.1", PORT, context=context, timeout=10)
+
+
+def call(path, body=None, auth=None, content_type="application/json"):
+    connection = connect()
+    try:
+        headers = {"Authorization": "Bearer " + (auth or token or ""), "Content-Type": content_type}
+        connection.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
+        response = connection.getresponse()
+        data = response.read()
+        return response.status, json.loads(data) if response.headers["Content-Type"] == "application/json" else data
+    finally:
+        connection.close()
+
+
+def fingerprint():
+    connection = connect()
+    connection.connect()
+    der = connection.sock.getpeercert(True)
+    connection.close()
+    return hashlib.sha256(der).digest()
+
+
+def screenshot(window, name):
+    directory = os.environ.get("PC_REMOTE_SHOTS")
+    if directory:
+        time.sleep(.5)
+
+        def take():
+            gdk = window.get_window()
+            Gdk.pixbuf_get_from_window(gdk, 0, 0, gdk.get_width(), gdk.get_height()).savev(f"{directory}/{name}.png", "png", [], [])
+        on_main(take)
+
+
+def handshake():
+    """What the phone does. Returns the session and the code."""
+    fp = fingerprint()
+    start = call("/api/pair/start", {"device": "Pixel <b>"})[1]
+    mine = secrets.token_bytes(32)
+    nonce = bytes.fromhex(call("/api/pair/exchange", {"session": start["session"], "nonce": mine.hex()})[1]["nonce"])
+    check("commitment", server.pairing_commitment(fp, nonce) == start["commitment"])
+    return start["session"], server.pairing_code(fp, mine, nonce)
+
+
+class FakeUpdates(updates.Updates):
+    """Follows the real ones, without touching the packages"""
+    on = False
+    listed = "security        libexample                 1.2-3\npackage         app                 4.5\n"
+    started = None
+
+    def available(self):
+        return True
+
+    def allowed(self):
+        return self.on
+
+    def set_allowed(self, allowed):
+        self.on = allowed
+
+    def _list(self):
+        return self.listed
+
+    def _unit_active(self):
+        return True
+
+    def _start(self, arguments):
+        self.started = arguments
+        self.progress("running", arguments[0], "prepare", 0)
+        return True
+
+    @staticmethod
+    def progress(state, kind="upgrade", phase="install", percent=100, error=None):
+        with open(updates.STATUS + ".tmp", "w") as f:
+            json.dump({"kind": kind, "state": state, "phase": phase, "percent": percent, "error": error}, f)
+        os.replace(updates.STATUS + ".tmp", updates.STATUS)
+
+
+class FakeWake(wake.Wake):
+    """The real one, with fake commands: never changes the network of this computer"""
+    wired = True
+    value = "default"
+    broken = False
+
+    def __init__(self):
+        super().__init__()
+        self.commands = []
+
+    def _interface(self):
+        return "eth0" if self.wired else None
+
+    def _run(self, *command):
+        self.commands.append(" ".join(command))
+        if self.broken:
+            raise subprocess.CalledProcessError(1, command)
+        if command[0] == "ip":
+            link = {"addr_info": [{"local": "127.0.0.1", "broadcast": "127.0.0.1"}]}
+            if "-4" not in command:  # like the real one
+                link["address"] = "02:00:00:aa:bb:cc"
+                link["addr_info"].insert(0, {"family": "inet6", "local": "fe80::1"})
+            return json.dumps([link])
+        if command[1:3] == ("connection", "modify"):
+            self.value = command[-1]
+        return "uuid-1" if "GENERAL.CON-UUID" in command else self.value
+
+
+def test_wake(app):
+    fake = app.backend.wake
+    check("wake: off", call("/api/state")[1]["wake"] is None and not app.window.wake_switch.get_active())
+    on_main(app.window.wake_switch.set_active, True)
+    time.sleep(.4)
+    check("wake: commands", [c for c in fake.commands if "modify" in c or "reapply" in c] == [
+        "nmcli connection modify uuid-1 802-3-ethernet.wake-on-lan magic", "nmcli device reapply eth0"], fake.commands)
+    check("wake: on", call("/api/state")[1]["wake"] == {"mac": "02:00:00:aa:bb:cc", "broadcast": "127.0.0.1"}
+          and app.window.wake_switch.get_active() and app.window.wake_switch.get_sensitive())
+    count = len(fake.commands)
+    call("/api/state")
+    check("wake: cached", len(fake.commands) == count)
+    screenshot(app.window, "settings")
+    on_main(app.window.wake_switch.set_active, False)
+    time.sleep(.4)
+    check("wake: off again", fake.value == "default" and call("/api/state")[1]["wake"] is None)
+    fake.broken = True
+    on_main(app.window.wake_switch.set_active, True)
+    time.sleep(.4)
+    check("wake: failure", not app.window.wake_switch.get_active() and call("/api/state")[0] == 200)
+    fake.broken, fake.wired, fake.time = False, False, None
+    on_main(app.window.refresh_wake)
+    check("wake: not wired", not app.window.wake_switch.get_sensitive() and call("/api/state")[1]["wake"] is None)
+    fake.wired, fake.value, fake.time = True, "magic", None
+
+
+updates.STATUS = TMP + "/status.json"
+updates.ignored_packages = lambda: ["linux-*", "foo=1:2"]
+
+
+def test_helper():
+    """The logic of the part which runs as root, with harmless commands"""
+    helper = runpy.run_path(CODE + "/pc-remote-update", run_name="helper")
+    glob = helper["main"].__globals__
+    glob["STATUS"] = TMP + "/helper.json"
+    glob["ALLOWED"] = TMP + "/allowed"
+    main = helper["main"]
+    check("helper: needs root", main(["upgrade"]) == 1)
+    for bad in ([], ["remove"], ["upgrade", "nano"], ["upgrade", "--ignore=a;b"], ["upgrade", "--ignore=a b"],
+                ["upgrade", "--ignore=a\n"], ["refresh", "--ignore=a"], ["upgrade", "--ignore=a", "x"]):
+        check("helper: refuses %r" % bad, main(bad) == 2)
+    geteuid = os.geteuid
+    glob["os"].geteuid = lambda: 0
+    os.environ["PKEXEC_UID"] = "1000"
+    try:
+        check("helper: nobody allowed", main(["upgrade"]) == 3)
+        Path(TMP, "allowed").write_text("100\n10001\n")
+        check("helper: other users allowed", main(["upgrade"]) == 3)
+        Path(TMP, "allowed").write_text("1000\n")
+        check("helper: can't skip the unit", main(["--run", "upgrade"]) == 3)
+    finally:
+        os.geteuid = geteuid
+        del os.environ["PKEXEC_UID"]
+    seen = []
+    write = helper["write"]
+    glob["write"] = lambda status: (seen.append(dict(status)), write(status))
+    output = ("dlstatus:1:20.5:Retrieving file 1 of 2\npmstatus:libc6:40.1:Unpacking\n"
+              "pmstatus:libc6:amd64:80:Configuring\n")
+
+    def run(text, code=0):
+        glob["command"] = lambda kind, ignore: ["sh", "-c", 'printf "%s" "$1"; exit $2', "sh", text, str(code)]
+        return helper["run"]("upgrade", ""), json.load(open(TMP + "/helper.json"))
+    check("helper: success", run(output) == (0, {
+        "kind": "upgrade", "state": "done", "phase": "install", "percent": 80, "error": None}))
+    check("helper: progress", [(s["phase"], s["percent"]) for s in seen] == [
+        ("prepare", 0), ("download", 20), ("install", 40), ("install", 80), ("install", 80)], seen)
+    result = run("E: Unable to correct problems\n")
+    check("helper: hidden error", result[0] == 1 and result[1]["error"] == "E: Unable to correct problems", result)
+    check("helper: exit status", run("", 7)[1]["error"] == "exit status 7")
+    check("helper: status readable", oct(os.stat(TMP + "/helper.json").st_mode)[-3:] == "644")
+    check("helper: commands", helper["command"]("upgrade", "a,b") == [
+        "/usr/bin/mintupdate-cli", "--yes", "--keep-configuration", "--ignore=a,b", "upgrade"])
+
+
+def test_updates(app):
+    fake = app.backend.updates
+    on_main(app.window.updates_switch.set_active, True)
+    time.sleep(.5)
+    check("allowed by the switch", fake.on and app.window.updates_switch.get_sensitive())
+    call("/api/state")
+    time.sleep(.3)
+    state = call("/api/state")[1]
+    system = state["system"]
+    check("system", system["memory"]["used"] < system["memory"]["total"] and system["disks"][0]["path"] == "/"
+          and system["uptime"] > 0 and (system["cpu"] is None or 0 <= system["cpu"] <= 100), system)
+    check("list", state["updates"]["items"] == [
+        {"type": "security", "name": "libexample", "version": "1.2-3"},
+        {"type": "package", "name": "app", "version": "4.5"}], state["updates"])
+    check("unknown operation", call("/api/updates", {"action": "remove"})[0] == 400)
+    call("/api/power", {"action": "restart"})
+    check("no updates while restarting", call("/api/updates", {"action": "upgrade"})[1] == {"error": "already_pending"})
+    call("/api/power/cancel", {})
+    check("upgrade", call("/api/updates", {"action": "upgrade"})[0] == 200
+          and fake.started == ["upgrade", "--ignore=linux-*,foo=1:2"], fake.started)
+    check("running", call("/api/state")[1]["updates"]["job"]["state"] == "running")
+    check("only one at a time", call("/api/updates", {"action": "refresh"})[1] == {"error": "updating"})
+    for action in ("shutdown", "restart", "suspend"):
+        check("no %s while updating" % action, call("/api/power", {"action": action})[1] == {"error": "updating"})
+    fake.listed = ""
+    fake.progress("done")
+    call("/api/state")
+    time.sleep(.3)
+    state = call("/api/state")[1]["updates"]
+    check("listed again when finished", state["items"] == [] and state["job"]["state"] == "done", state)
+    fake.progress("running")
+    fake._unit_active = lambda: False
+    check("interrupted", call("/api/state")[1]["updates"]["job"]["error"] == "interrupted")
+    screenshot(app.window, "settings")
+    on_main(app.window.updates_switch.set_active, False)
+    time.sleep(.5)
+    check("not allowed", call("/api/updates", {"action": "upgrade"})[1] == {"error": "updates_disabled"}
+          and call("/api/state")[1]["updates"]["items"] is None)
+
+
+def test(app):
+    global token
+    test_helper()
+    on_main(app.activate_settings)
+    window = app.window
+    key = TMP + "/config/pc-remote/key.pem"
+    check("private key mode", oct(os.stat(key).st_mode)[-3:] == "600")
+    check("info", call("/api/info")[1]["app"] == "pc-remote")
+    check("state needs pairing", call("/api/state")[0] == 401)
+    check("pairing closed", call("/api/pair/start", {"device": "x"}) == (403, {"error": "pairing_closed"}))
+    plain = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    try:
+        plain.request("GET", "/api/info")
+        plain.getresponse()
+        check("no plain http", False)
+    except (OSError, http.client.HTTPException):
+        check("no plain http", True)
+
+    # A silent client doesn't block the others
+    import socket
+    silent = [socket.create_connection(("127.0.0.1", PORT)) for _i in range(5)]
+    began = time.monotonic()
+    check("silent clients", call("/api/info")[0] == 200 and time.monotonic() - began < 2)
+    for s in silent:
+        s.close()
+
+    # Pairing refused by the user
+    on_main(window.on_pair, None)
+    session, code = handshake()
+    time.sleep(.3)
+    check("code shown", window.code_label.get_text().replace(" ", "") == code)
+    screenshot(window, "code")
+    check("waiting", call("/api/pair/result", {"session": session})[1] == {"status": "waiting"})
+    check("second phone", call("/api/pair/start", {"device": "x"})[1] == {"error": "pairing_busy"})
+    check("only one exchange", call("/api/pair/exchange", {"session": session, "nonce": "00" * 32})[0] == 409)
+    check("wrong session", call("/api/pair/result", {"session": "x"})[0] == 403)
+    on_main(window.on_decide, None, False)
+    check("rejected", call("/api/pair/result", {"session": session})[1] == {"status": "rejected"})
+    check("closed after the answer", call("/api/pair/start", {"device": "x"})[0] == 403)
+
+    # Accepted
+    on_main(window.on_pair, None)
+    session, code = handshake()
+    on_main(window.on_decide, None, True)
+    result = call("/api/pair/result", {"session": session})[1]
+    check("accepted", result["status"] == "accepted", result)
+    token = result["token"]
+    check("token given once", call("/api/pair/result", {"session": session})[0] == 403)
+    check("token not stored", token not in open(TMP + "/config/pc-remote/devices.json").read())
+    screenshot(window, "settings")
+
+    # Applications
+    state = call("/api/state")[1]
+    check("state", state["apps"] == [{"id": "allowed.desktop", "name": "App allowed"}]
+          and state["power"] == ["shutdown", "restart", "suspend"] and state["pending"] is None, state)
+    check("json only", call("/api/launch", {"id": "allowed.desktop"}, content_type="text/plain")[0] == 415)
+    check("launch", call("/api/launch", {"id": "allowed.desktop"})[0] == 200)
+    check("app not in the list", call("/api/launch", {"id": "other.desktop"})[0] == 404)
+    check("icon", call("/api/icon?id=allowed.desktop")[1][:4] == b"\x89PNG")
+    check("icon of another app", call("/api/icon?id=other.desktop")[0] == 404)
+    check("path as app", call("/api/launch", {"id": "../../../usr/bin/id"})[0] == 404)
+    time.sleep(1)
+    check("started", os.path.exists(TMP + "/allowed-started") and not os.path.exists(TMP + "/other-started"))
+
+    test_updates(app)
+    test_wake(app)
+
+    # Power
+    done = []
+    app.backend.power_control.run = done.append
+    check("unknown action", call("/api/power", {"action": "halt"})[0] == 400)
+    call("/api/power", {"action": "shutdown"})
+    state = call("/api/state")[1]
+    check("pending", state["pending"]["action"] == "shutdown" and state["pending"]["remaining"] > 15, state)
+    check("warning on the computer", app.power_dialog is not None)
+    screenshot(app.power_dialog, "power")
+    check("already pending", call("/api/power", {"action": "restart"})[0] == 409)
+    call("/api/power/cancel", {})
+    check("cancelled by the phone", call("/api/state")[1]["pending"] is None and app.power_dialog is None and not done)
+    call("/api/power", {"action": "restart"})
+    on_main(app.power_dialog.response, -6)
+    check("cancelled on the computer", call("/api/state")[1]["pending"] is None and not done)
+    service.POWER_DELAY = 1
+    call("/api/power", {"action": "restart"})
+    time.sleep(2.2)
+    check("restarts", done == ["restart"], done)
+    call("/api/power", {"action": "suspend"})
+    time.sleep(1.5)
+    check("suspends", done == ["restart", "suspend"], done)
+
+    # Permissions
+    ident = app.devices.list()[0]["id"]
+    app.devices.set_permission(ident, "updates", False)
+    check("no updates", call("/api/updates", {"action": "refresh"})[0] == 403 and call("/api/state")[1]["updates"] is None)
+    app.devices.set_permission(ident, "power", False)
+    check("no power", call("/api/power", {"action": "suspend"})[0] == 403 and call("/api/state")[1]["power"] == []
+          and call("/api/state")[1]["wake"] is None)
+    app.devices.set_permission(ident, "apps", False)
+    check("no apps", call("/api/launch", {"id": "allowed.desktop"})[0] == 403 and call("/api/state")[1]["apps"] == [])
+    on_main(window.on_remove_device, None, ident)
+    check("removed", call("/api/state")[0] == 401)
+
+    # Settings
+    autostart = TMP + "/config/autostart/pc-remote.desktop"
+    on_main(window.switch.set_active, False)
+    try:
+        call("/api/info")
+        check("off", False)
+    except OSError:
+        check("off", not os.path.exists(autostart))
+    on_main(window.switch.set_active, True)
+    check("on again", call("/api/info")[0] == 200 and os.path.exists(autostart))
+    on_main(window.destroy)
+    time.sleep(.3)
+    check("alive without a window", call("/api/info")[0] == 200)
+
+
+def serve(app):
+    """Pairs when the file "accept" appears, writes the code in "code" """
+    on_main(app.activate_settings)
+    app.backend.power_control.run = lambda action: Path(SERVE, action).touch()
+    on_main(app.window.on_pair, None)
+    Path(SERVE, "ready").touch()
+    app.backend.updates.on = True
+    app.backend.wake.value, app.backend.wake.time = "magic", None
+    percent = 0
+    end = time.monotonic() + 100
+    while time.monotonic() < end:
+        if app.window.code_box.get_visible():
+            Path(SERVE, "code").write_text(app.window.code_label.get_text())
+            if Path(SERVE, "accept").exists():
+                on_main(app.window.on_decide, None, True)
+        # Turned off and on by the test
+        for name in ("off", "on"):
+            if Path(SERVE, name).exists():
+                Path(SERVE, name).unlink()
+                on_main(app.set_enabled, name == "on")
+        # An update takes about 5 seconds
+        if app.backend.updates.started == ["upgrade", "--ignore=linux-*,foo=1:2"] and percent < 100:
+            percent += 2
+            app.backend.updates.listed = ""
+            app.backend.updates.progress("running" if percent < 100 else "done", percent=percent)
+        time.sleep(.1)
+
+
+def main(app):
+    app.backend.updates = FakeUpdates()
+    app.backend.wake = FakeWake()
+    try:
+        serve(app) if SERVE else test(app)
+    except BaseException:
+        global failures
+        failures += 1
+        traceback.print_exc()
+    print("FAILURES:", failures, flush=True)
+    os._exit(1 if failures else 0)
+
+
+class TestApplication(module["Application"]):
+    def activate_settings(self):
+        self.window = module["SettingsWindow"](self)
+        self.window.connect("destroy", self.on_window_closed)
+        self.window.present()
+
+
+application = TestApplication()
+GLib.timeout_add(500, lambda: threading.Thread(target=main, args=(application,), daemon=True).start())
+application.run(["pc-remote", "--service"])

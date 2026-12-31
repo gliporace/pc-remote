@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <!-- No password, but pc-remote-update checks that an administrator has allowed this user -->
+  <action id="org.pcremote.update">
+    <description>Install updates</description>
+    <description xml:lang="it">Installa gli aggiornamenti</description>
+    <message>Authentication is required to install updates</message>
+    <message xml:lang="it">Autenticati per installare gli aggiornamenti</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/pc-remote/pc-remote-update</annotate>
+  </action>
+  <action id="org.pcremote.admin">
+    <description>Allow paired phones to install updates</description>
+    <description xml:lang="it">Consenti ai telefoni abbinati di installare gli aggiornamenti</description>
+    <message>Authentication is required to change whether paired phones can install updates</message>
+    <message xml:lang="it">Autenticati per scegliere se i telefoni abbinati possono installare gli aggiornamenti</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/pc-remote/pc-remote-admin</annotate>
+  </action>
+</policyconfig>

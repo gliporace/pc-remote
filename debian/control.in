@@ -1,0 +1,12 @@
+Package: pc-remote
+Version: @VERSION@
+Architecture: all
+Maintainer: PC Remote <root@localhost>
+Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, openssl, pkexec | policykit-1
+Recommends: avahi-daemon, mintupdate, network-manager, iproute2
+Section: utils
+Priority: optional
+Description: Control this computer from an Android phone
+ Paired phones can start the applications you choose and turn on, turn off,
+ restart or suspend this computer, see its status and install its updates. The connection is
+ encrypted.

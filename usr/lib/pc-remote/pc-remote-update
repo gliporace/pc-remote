@@ -1,0 +1,127 @@
+#!/usr/bin/python3 -I
+"""
+Refreshes the list of packages or installs the updates. This is the only part of
+PC Remote which runs as root, and it can't do anything else.
+
+    pc-remote-update refresh
+    pc-remote-update upgrade [--ignore=PACKAGE,...]
+
+It's started through pkexec by the service, and only works for the users who were
+allowed by an administrator (see pc-remote-admin). The work is done in a systemd
+unit, because stopping it halfway (e.g. by logging out) would break the packages.
+Its progress is written to STATUS, which everybody can read.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ALLOWED = "/etc/pc-remote/updates-allowed"
+STATUS = "/run/pc-remote/status.json"
+UNIT = "pc-remote-update"
+APT_CONFIG = "/usr/lib/pc-remote/apt.conf"
+MINTUPDATE = "/usr/bin/mintupdate-cli"
+IGNORE = re.compile(r"[A-Za-z0-9.+*?=:~_,-]*")
+ENVIRONMENT = {
+    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME": "/root",
+    "LC_ALL": "C.UTF-8",
+    "DEBIAN_FRONTEND": "noninteractive",
+    "APT_CONFIG": APT_CONFIG,
+}
+
+
+def command(kind, ignore):
+    if kind == "refresh":
+        return ["/usr/bin/apt-get", "update"]
+    # Keeps the configuration files which were changed by the user
+    return [MINTUPDATE, "--yes", "--keep-configuration", "--ignore=" + ignore, "upgrade"]
+
+
+def parse(line, status):
+    """Updates the status with a line of the output of apt. Returns whether it changed."""
+    match = re.match(r"(dl|pm)status:.*?:([0-9.]+):", line)
+    if match:
+        phase = "download" if match[1] == "dl" else "install"
+        percent = int(float(match[2]))
+        changed = (status["phase"], status["percent"]) != (phase, percent)
+        status["phase"], status["percent"] = phase, percent
+        return changed
+    # mintupdate-cli doesn't report the failures of apt
+    if line.startswith(("E: ", "pmerror:", "Traceback ", "W: Some index files failed")):
+        status["error"] = status["error"] or line.strip()[:300]
+    return False
+
+
+def write(status):
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(status, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATUS)
+
+
+def new_status(kind):
+    return {"kind": kind, "state": "running", "phase": "prepare", "percent": 0, "error": None}
+
+
+def run(kind, ignore):
+    """Inside of the unit"""
+    status = new_status(kind)
+    write(status)
+    process = subprocess.Popen(command(kind, ignore), env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    for line in process.stdout:
+        print(line, end="", flush=True)  # to the journal
+        if parse(line, status):
+            write(status)
+    if process.wait() != 0 and status["error"] is None:
+        status["error"] = "exit status %d" % process.returncode
+    status["state"] = "done" if status["error"] is None else "failed"
+    write(status)
+    return 0 if status["error"] is None else 1
+
+
+def is_allowed(uid):
+    try:
+        with open(ALLOWED, encoding="ascii") as f:
+            return uid in f.read().split()
+    except OSError:
+        return False
+
+
+def main(arguments):
+    inside = arguments[:1] == ["--run"]
+    if inside:
+        arguments = arguments[1:]
+    kind, options = (arguments[0], arguments[1:]) if arguments else ("", [])
+    ignore = ""
+    if kind == "upgrade" and len(options) == 1 and options[0].startswith("--ignore="):
+        ignore = options.pop()[len("--ignore="):]
+    if kind not in ("refresh", "upgrade") or options or not IGNORE.fullmatch(ignore):
+        print(__doc__, file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("Must be root", file=sys.stderr)
+        return 1
+    # pkexec tells who is calling. Without it, it's root itself.
+    if "PKEXEC_UID" in os.environ and (inside or not is_allowed(os.environ["PKEXEC_UID"])):
+        print("Not allowed", file=sys.stderr)
+        return 3
+    if inside:
+        return run(kind, ignore)
+    os.makedirs(os.path.dirname(STATUS), mode=0o755, exist_ok=True)
+    if subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", UNIT], env=ENVIRONMENT).returncode == 0:
+        print("Already running", file=sys.stderr)
+        return 4
+    write(new_status(kind))  # replaces the result of the previous operation at once
+    return subprocess.run(
+        ["/usr/bin/systemd-run", "--unit=" + UNIT, "--collect", "--quiet", "--service-type=exec",
+         "/usr/bin/systemd-inhibit", "--what=shutdown:sleep", "--who=PC Remote", "--why=Installing updates",
+         os.path.realpath(__file__), "--run", kind] + (["--ignore=" + ignore] if ignore else []),
+        env=ENVIRONMENT, stdin=subprocess.DEVNULL).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

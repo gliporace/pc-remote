@@ -1,0 +1,525 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package org.pcremote.app
+
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import coil.ImageLoader
+import coil.compose.SubcomposeAsyncImage
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val colors = when {
+        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> darkColorScheme(primary = Color(0xFF9CCAFF))
+        else -> lightColorScheme(primary = Color(0xFF1F5F9E))
+    }
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+@Composable
+private fun Icon(@DrawableRes icon: Int, @StringRes label: Int? = null, modifier: Modifier = Modifier) {
+    Icon(painterResource(icon), label?.let { stringResource(it) }, modifier)
+}
+
+/** Runs block while the app is on screen. */
+@Composable
+private fun WhileVisible(vararg keys: Any?, block: suspend () -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, *keys) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { block() } }
+}
+
+@Composable
+fun App(model: AppViewModel) {
+    val snackbar = remember { SnackbarHostState() }
+    model.message?.let { message ->
+        val text = message.argument?.let { stringResource(message.text, it) } ?: stringResource(message.text)
+        LaunchedEffect(message) {
+            snackbar.showSnackbar(text)
+            model.message = null
+        }
+    }
+    val screen = model.screen
+    BackHandler(screen != Screen.Home) { model.back() }
+    WhileVisible { model.discover() }
+    when (screen) {
+        Screen.Home -> HomeScreen(model, snackbar)
+        Screen.Add -> AddScreen(model, snackbar)
+        is Screen.Pair -> PairScreen(model, screen, snackbar)
+        is Screen.Details -> model.find(screen.fingerprint)?.let { DetailsScreen(model, it, snackbar) }
+        is Screen.Rename -> model.find(screen.fingerprint)?.let { RenameScreen(model, it, snackbar) }
+    }
+}
+
+@Composable
+private fun Page(
+    title: String,
+    snackbar: SnackbarHostState,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    button: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(R.drawable.ic_back, R.string.back) } },
+                actions = actions,
+            )
+        },
+        floatingActionButton = button,
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(
+            Modifier.padding(padding).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            content = content,
+        )
+    }
+}
+
+// Home
+
+@Composable
+private fun HomeScreen(model: AppViewModel, snackbar: SnackbarHostState) {
+    WhileVisible { model.poll(null) }
+    Page(
+        stringResource(R.string.computers), snackbar,
+        button = {
+            // The variant with separate icon and text hides the text from screen readers
+            ExtendedFloatingActionButton({ model.show(Screen.Add) }) {
+                Icon(R.drawable.ic_add)
+                Spacer(Modifier.width(12.dp))
+                Text(stringResource(R.string.add_computer))
+            }
+        },
+    ) {
+        if (model.computers.isEmpty()) Text(stringResource(R.string.connect_help))
+        for (computer in model.computers) {
+            val status = model.statuses[computer.fingerprint] ?: Status.Loading
+            Card({ model.show(Screen.Details(computer.fingerprint)) }, Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+                ) {
+                    Icon(R.drawable.ic_computer)
+                    Column(Modifier.weight(1f)) {
+                        Text(computer.label, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(statusText(status)), style = MaterialTheme.typography.bodySmall)
+                    }
+                    val color = if (status is Status.Online) Color(0xFF43A047) else MaterialTheme.colorScheme.outline
+                    Box(Modifier.size(12.dp).background(color, CircleShape))
+                }
+            }
+        }
+        Spacer(Modifier.height(72.dp)) // room for the button
+    }
+}
+
+@StringRes
+private fun statusText(status: Status) = when (status) {
+    Status.Loading -> R.string.connecting
+    Status.Offline -> R.string.offline
+    Status.NotReady -> R.string.not_ready
+    Status.Unpaired -> R.string.unpaired
+    is Status.Online -> R.string.online
+}
+
+// Adding a computer
+
+@Composable
+private fun AddScreen(model: AppViewModel, snackbar: SnackbarHostState) {
+    var address by rememberSaveable { mutableStateOf("") }
+    Page(stringResource(R.string.add_computer), snackbar, model::back) {
+        Text(stringResource(R.string.connect_help))
+        for (host in model.discovered) {
+            Card({ model.pair(host) }, Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                    Icon(R.drawable.ic_computer)
+                    Column {
+                        Text(host.name, style = MaterialTheme.typography.titleMedium)
+                        Text("${host.address}:${host.port}", style = MaterialTheme.typography.bodySmall)
+                        host.fingerprint?.let(model::find)?.let {
+                            Text(stringResource(R.string.already_paired, it.label), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        if (model.discovered.isEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text(stringResource(R.string.searching))
+            }
+        }
+        HorizontalDivider()
+        OutlinedTextField(
+            address, { address = it }, Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.manual_address)) },
+            placeholder = { Text(stringResource(R.string.manual_hint)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { model.pair(address) }),
+        )
+        Button({ model.pair(address) }, enabled = address.isNotBlank()) { Text(stringResource(R.string.go_on)) }
+    }
+}
+
+@Composable
+private fun PairScreen(model: AppViewModel, screen: Screen.Pair, snackbar: SnackbarHostState) {
+    Page(screen.host.name, snackbar, model::back) {
+        if (screen.code == null) {
+            Text(stringResource(R.string.connecting))
+        } else {
+            Text(stringResource(R.string.compare_code, screen.host.name))
+            Text(
+                screen.code.take(3) + " " + screen.code.drop(3),
+                style = MaterialTheme.typography.displayMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(stringResource(R.string.compare_warning), style = MaterialTheme.typography.bodySmall)
+        }
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun RenameScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
+    var label by rememberSaveable { mutableStateOf(computer.label) }
+    val duplicate = model.computers.any {
+        it.fingerprint != computer.fingerprint && it.label.equals(label.trim(), ignoreCase = true)
+    }
+    Page(stringResource(R.string.computer_name), snackbar, model::back) {
+        Text(stringResource(R.string.rename_help, computer.name, "${computer.address}:${computer.port}"))
+        OutlinedTextField(
+            label, { label = it.take(40) }, Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.computer_name)) },
+            supportingText = if (duplicate) { { Text(stringResource(R.string.duplicate_name)) } } else null,
+            isError = duplicate,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { model.rename(computer, label) }),
+        )
+        Button({ model.rename(computer, label) }) { Text(stringResource(R.string.save)) }
+    }
+}
+
+// A computer
+
+@Composable
+private fun DetailsScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
+    var menu by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    WhileVisible(computer.fingerprint) { model.poll(computer.fingerprint) }
+    Page(
+        computer.label, snackbar, model::back,
+        actions = {
+            IconButton({ menu = true }) { Icon(R.drawable.ic_more, R.string.menu) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text(stringResource(R.string.rename)) }, { model.show(Screen.Rename(computer.fingerprint)) })
+                DropdownMenuItem(
+                    { Text(stringResource(R.string.remove)) },
+                    {
+                        menu = false
+                        removing = true
+                    },
+                )
+            }
+        },
+    ) {
+        when (val status = model.statuses[computer.fingerprint] ?: Status.Loading) {
+            Status.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            Status.Offline -> {
+                Notice(R.string.offline, R.string.offline_help)
+                WakeControls(model, computer)
+            }
+            Status.NotReady -> {
+                Notice(R.string.not_ready, R.string.not_ready_help)
+                WakeControls(model, computer)
+            }
+            Status.Unpaired -> Notice(R.string.unpaired, R.string.unpaired_help)
+            is Status.Online -> Controls(model, computer, status.state)
+        }
+    }
+    if (removing) {
+        Confirm(
+            stringResource(R.string.confirm_remove, computer.label), R.string.confirm_remove_help, R.string.remove,
+            { removing = false },
+        ) { model.remove(computer) }
+    }
+}
+
+@Composable
+private fun WakeControls(model: AppViewModel, computer: Computer) {
+    when {
+        computer.wake == null -> Text(stringResource(R.string.wake_disabled), style = MaterialTheme.typography.bodySmall)
+        computer.fingerprint in model.waking -> {
+            Text(stringResource(R.string.waking))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        else -> {
+            Button({ model.wake(computer) }) {
+                Icon(R.drawable.ic_power)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.turn_on))
+            }
+            Text(stringResource(R.string.wake_help), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun Notice(@StringRes title: Int, @StringRes text: Int) {
+    Text(stringResource(title), style = MaterialTheme.typography.titleLarge)
+    Text(stringResource(text))
+}
+
+@Composable
+private fun Controls(model: AppViewModel, computer: Computer, state: ComputerState) {
+    val updating = state.updates?.job?.state == JobState.RUNNING
+    var asking by remember { mutableStateOf<PowerAction?>(null) }
+    val api = remember(computer) { model.api(computer) }
+    val context = LocalContext.current
+    val images = remember(api) { ImageLoader.Builder(context).okHttpClient(api.client).build() }
+
+    state.pending?.let { pending ->
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.errorContainer)) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                val text = if (pending.action == PowerAction.RESTART) R.string.pending_restart else R.string.pending_shutdown
+                Text(stringResource(text, pending.remaining), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Button({ model.cancelPower(computer) }) { Text(stringResource(R.string.cancel)) }
+            }
+        }
+    }
+    state.system?.let { SystemCard(it) }
+    if (state.apps.isEmpty() && state.power.isEmpty() && state.updates == null) {
+        Text(stringResource(R.string.nothing_allowed))
+        return
+    }
+
+    Text(stringResource(R.string.apps), style = MaterialTheme.typography.titleMedium)
+    if (state.apps.isEmpty()) Text(stringResource(R.string.no_apps))
+    for (app in state.apps) {
+        Card({ model.launch(computer, app) }, Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                val fallback: @Composable () -> Unit = { Icon(R.drawable.ic_app) }
+                SubcomposeAsyncImage(
+                    api.iconUrl(app), null, images, Modifier.size(40.dp),
+                    loading = { fallback() }, error = { fallback() },
+                )
+                Text(app.name, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+
+    if (state.power.isNotEmpty()) {
+        Text(stringResource(R.string.power), style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (action in state.power) {
+                OutlinedCard({ asking = action }, Modifier.weight(1f), enabled = state.pending == null && !updating) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                        Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally,
+                    ) {
+                        Icon(action.icon)
+                        Text(stringResource(action.label))
+                    }
+                }
+            }
+        }
+    }
+    state.updates?.let { UpdatesSection(it, state.pending == null) { upgrade -> model.update(computer, upgrade) } }
+    asking?.let { action ->
+        Confirm(stringResource(action.question, computer.label), action.warning(computer.wake != null), action.label, { asking = null }) {
+            model.power(computer, action)
+        }
+    }
+}
+
+@Composable
+private fun SystemCard(system: SystemState) {
+    val context = LocalContext.current
+    fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            val temperature = system.temperature?.let { "$it °C" }
+            if (system.cpu != null || temperature != null) {
+                Meter(
+                    stringResource(R.string.cpu),
+                    listOfNotNull(system.cpu?.let { "$it%" }, temperature).joinToString(" · "),
+                    system.cpu?.let { it / 100f },
+                )
+            }
+            val usages = listOf(stringResource(R.string.memory) to system.memory) +
+                system.disks.map { (path, usage) -> stringResource(R.string.disk, path) to usage }
+            for ((label, usage) in usages) {
+                val fraction = if (usage.total > 0) usage.used.toFloat() / usage.total else 0f
+                Meter(label, stringResource(R.string.used_of, size(usage.used), size(usage.total)), fraction)
+            }
+            val minutes = system.uptime / 60
+            val uptime = when {
+                minutes >= 24 * 60 -> stringResource(R.string.days_hours, minutes / 1440, minutes / 60 % 24)
+                else -> stringResource(R.string.hours_minutes, minutes / 60, minutes % 60)
+            }
+            Text(stringResource(R.string.uptime, uptime), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun Meter(label: String, value: String, fraction: Float?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row {
+            Text(label, Modifier.weight(1f))
+            Text(value)
+        }
+        if (fraction != null) {
+            LinearProgressIndicator(
+                { fraction }, Modifier.fillMaxWidth(),
+                color = if (fraction > .9f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdatesSection(updates: Updates, enabled: Boolean, onStart: (upgrade: Boolean) -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Text(stringResource(R.string.updates), style = MaterialTheme.typography.titleMedium)
+    if (!updates.allowed) {
+        Text(stringResource(R.string.updates_disabled))
+        return
+    }
+    val job = updates.job
+    if (job?.state == JobState.RUNNING) {
+        val text = when {
+            !job.upgrade -> R.string.refreshing
+            job.phase == "download" -> R.string.downloading
+            job.phase == "install" -> R.string.installing
+            else -> R.string.preparing
+        }
+        Text(stringResource(text))
+        if (job.upgrade && job.phase != "prepare") {
+            LinearProgressIndicator({ job.percent / 100f }, Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (job.upgrade) Text(stringResource(R.string.dont_turn_off), style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    if (job?.state == JobState.FAILED) {
+        val text = if (job.upgrade) R.string.upgrade_failed else R.string.refresh_failed
+        Text(stringResource(text), color = MaterialTheme.colorScheme.error)
+        job.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (updates.restartNeeded) Text(stringResource(R.string.restart_needed), fontWeight = FontWeight.Bold)
+    val items = updates.items
+    when {
+        items == null -> Text(stringResource(if (updates.checking) R.string.refreshing else R.string.unknown_updates))
+        items.isEmpty() -> Text(stringResource(R.string.up_to_date))
+        else -> {
+            val security = items.count { it.type == "security" }
+            Card({ expanded = !expanded }, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+                    Text(pluralStringResource(R.plurals.available, items.size, items.size))
+                    if (security > 0) {
+                        Text(stringResource(R.string.security, security), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (expanded) {
+                        for (item in items) Text("${item.name} ${item.version}", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(
+                            stringResource(R.string.show_list), color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!items.isNullOrEmpty()) Button({ asking = true }, enabled = enabled) { Text(stringResource(R.string.install)) }
+        OutlinedButton({ onStart(false) }, enabled = enabled) { Text(stringResource(R.string.check_updates)) }
+    }
+    if (asking) {
+        Confirm(stringResource(R.string.confirm_install), R.string.confirm_install_help, R.string.install, { asking = false }) {
+            onStart(true)
+        }
+    }
+}
+
+private val PowerAction.icon
+    get() = when (this) {
+        PowerAction.SHUTDOWN -> R.drawable.ic_power
+        PowerAction.RESTART -> R.drawable.ic_restart
+        PowerAction.SUSPEND -> R.drawable.ic_suspend
+    }
+
+private val PowerAction.label
+    get() = when (this) {
+        PowerAction.SHUTDOWN -> R.string.shutdown
+        PowerAction.RESTART -> R.string.restart
+        PowerAction.SUSPEND -> R.string.suspend
+    }
+
+private val PowerAction.question
+    get() = when (this) {
+        PowerAction.SHUTDOWN -> R.string.confirm_shutdown
+        PowerAction.RESTART -> R.string.confirm_restart
+        PowerAction.SUSPEND -> R.string.confirm_suspend
+    }
+
+private fun PowerAction.warning(canWake: Boolean) = when {
+    this != PowerAction.SUSPEND -> R.string.confirm_help
+    canWake -> R.string.confirm_suspend_wake_help
+    else -> R.string.confirm_suspend_help
+}
+
+@Composable
+private fun Confirm(title: String, @StringRes text: Int, @StringRes button: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(stringResource(text)) },
+        confirmButton = {
+            TextButton({
+                onDismiss()
+                onConfirm()
+            }) { Text(stringResource(button)) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}

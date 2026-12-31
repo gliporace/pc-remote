@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PC Remote
+Comment=Control this computer from your phone
+Comment[it]=Controlla questo computer dal telefono
+Exec=pc-remote
+Icon=pc-remote
+Categories=Settings;Utility;
+Keywords=phone;android;shutdown;
+StartupNotify=true
