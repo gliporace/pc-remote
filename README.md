@@ -8,7 +8,7 @@ It's made of a small service for the desktop (Python and GTK, tested on Linux Mi
 
 There are no prebuilt packages: build them first, as described in [Development](#development).
 
-- **Computer:** `sudo apt install ./dist/pc-remote_3.4_all.deb`
+- **Computer:** `sudo apt install ./dist/pc-remote_3.5_all.deb`
 - **Phone** (Android 8 or later): copy `dist/pc-remote.apk` to the phone and open it.
 
 ## Usage

@@ -121,3 +121,18 @@ msgstr "Permette a questo telefono di scrivere in qualsiasi programma, come se f
 
 msgid "Background"
 msgstr "Sfondo"
+
+msgid "About..."
+msgstr "Informazioni..."
+
+msgid "About PC Remote"
+msgstr "Informazioni su PC Remote"
+
+msgid "Control this computer from your phone"
+msgstr "Controlla questo computer dal telefono"
+
+msgid "Computer: %s"
+msgstr "Computer: %s"
+
+msgid "Paired phones: %d"
+msgstr "Telefoni abbinati: %d"

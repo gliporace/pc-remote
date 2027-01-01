@@ -526,11 +526,19 @@ def test_tray(app):
     on_main(app.window.close)
     time.sleep(.3)
     items = app.tray_menu.get_children()
-    check("menu", len(items) == 2)
+    check("menu", len(items) == 3)
+    on_main(items[1].activate)
+    about = app.about
+    check("about", about is not None and about.get_visible() and about.get_version() == (Path(__file__).parents[1] / "VERSION").read_text().strip())
+    screenshot(about, "about")
+    on_main(items[1].activate)
+    check("only one about", app.about is about)
+    on_main(about.response, Gtk.ResponseType.DELETE_EVENT)
+    check("about closed", app.about is None and call("/api/info")[0] == 200)
     on_main(items[0].activate)
     check("opened from the menu", app.window is not None)
     # Last: the process ends. main() checks that it does.
-    on_main(items[1].activate)
+    on_main(items[2].activate)
 
 
 def test_updates(app):

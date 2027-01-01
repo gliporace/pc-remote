@@ -14,6 +14,7 @@ for po in po/*.po; do
     mkdir -p "$directory"
     msgfmt -c -o "$directory/pc-remote.mo" "$po"
 done
+cp VERSION "$stage/usr/lib/pc-remote/"
 cp LICENSE "$stage/usr/share/doc/pc-remote/copyright"
 sed "s/@VERSION@/$version/" debian/control.in > "$stage/DEBIAN/control"
 install -m 755 debian/postrm "$stage/DEBIAN/postrm"

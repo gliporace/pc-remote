@@ -9,6 +9,7 @@ them leaves an icon in the panel, from which it can be opened again or quit.
 import gettext
 import json
 import os
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -35,6 +36,7 @@ _ = gettext.gettext
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "pc-remote")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 AUTOSTART_PATH = os.path.join(GLib.get_user_config_dir(), "autostart", "pc-remote.desktop")
+WEBSITE = "https://github.com/gliporace/pc-remote"
 AUTOSTART = """[Desktop Entry]
 Type=Application
 Name=PC Remote
@@ -42,6 +44,17 @@ Exec=pc-remote --service
 Icon=pc-remote
 NoDisplay=true
 """
+
+
+def version():
+    """Next to the code in the package, at the top of the repository otherwise"""
+    code = Path(__file__).resolve()
+    for path in (code.with_name("VERSION"), code.parents[3] / "VERSION"):
+        try:
+            return path.read_text(encoding="ascii").strip()
+        except OSError:
+            pass
+    return None
 
 
 def load_config():
@@ -89,6 +102,7 @@ class Application(Gtk.Application):
         self.error = None
         self.power_dialog = None
         self.tray = None
+        self.about = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -116,14 +130,14 @@ class Application(Gtk.Application):
 
     def create_tray(self):
         self.tray_menu = Gtk.Menu()
-        for text, callback in ((_("Open"), self.show_window), (_("Quit"), self.on_quit)):
+        for text, callback in ((_("Open"), self.show_window), (_("About..."), self.show_about), (_("Quit"), self.on_quit)):
             item = Gtk.MenuItem(label=text)
             item.connect("activate", callback)
             self.tray_menu.append(item)
         self.tray_menu.show_all()
         tray = XApp.StatusIcon()
         tray.set_name(APP)
-        tray.set_icon_name("pc-remote")
+        tray.set_icon_name("pc-remote-symbolic")  # takes the color of the panel
         tray.set_secondary_menu(self.tray_menu)
         tray.connect("activate", self.on_tray_activate)
         return tray
@@ -131,6 +145,32 @@ class Application(Gtk.Application):
     def on_tray_activate(self, _tray, button, _time):
         if button == 1:  # the others open the menu
             self.show_window()
+
+    def show_about(self, *_args):
+        if self.about is None:
+            self.about = self.create_about()
+            self.about.connect("response", lambda dialog, _response: dialog.destroy())
+            self.about.connect("destroy", self.on_about_closed)
+        self.about.present()
+
+    def on_about_closed(self, _dialog):
+        self.about = None
+
+    def create_about(self):
+        address = local_address() if self.server is not None else None
+        lines = [
+            _("Control this computer from your phone"),
+            "",
+            _("Computer: %s") % socket.gethostname(),
+            _("Address: %s") % ("%s:%d" % (address, self.config["port"])) if address else _("Disabled"),
+            _("Paired phones: %d") % len(self.devices.list()),
+        ]
+        dialog = Gtk.AboutDialog(program_name="PC Remote", version=version(), comments="\n".join(lines),
+                                 logo_icon_name="pc-remote", website=WEBSITE, website_label="github.com/gliporace/pc-remote",
+                                 license_type=Gtk.License.GPL_3_0_ONLY)
+        dialog.set_title(_("About PC Remote"))
+        dialog.set_position(Gtk.WindowPosition.CENTER)
+        return dialog
 
     def on_quit(self, *_args):
         """Really ends the process: phones can't control this computer until it's opened again"""
