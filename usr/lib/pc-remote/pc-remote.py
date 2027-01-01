@@ -360,17 +360,19 @@ class SettingsWindow(Gtk.ApplicationWindow):
             row.pack_start(Gtk.Label(label=device["name"], xalign=0), True, True, 0)
             row.pack_start(self.remove_button(self.on_remove_device, device["id"]), False, False, 0)
             self.devices_box.pack_start(row, False, False, 0)
-            row = Gtk.Box(spacing=12)
+            grid = Gtk.Grid(row_spacing=6, column_spacing=12)
             permissions = [("apps", _("Applications")), ("power", _("Turn off")), ("updates", _("Updates"))]
             if app.backend.keyboard.available():
                 permissions.append(("keyboard", _("Keyboard")))
-            for permission, text in permissions:
+            if app.backend.wallpaper.available():
+                permissions.append(("wallpaper", _("Background")))
+            for i, (permission, text) in enumerate(permissions):
                 check = Gtk.CheckButton(label=text, active=permission in device["permissions"])
                 check.connect("toggled", self.on_permission, device["id"], permission)
                 if permission == "keyboard":
                     check.set_tooltip_text(_("Lets this phone type in any program, as if it were the keyboard of this computer."))
-                row.pack_start(check, False, False, 0)
-            self.devices_box.pack_start(row, False, False, 0)
+                grid.attach(check, i % 3, i // 3, 1, 1)
+            self.devices_box.pack_start(grid, False, False, 0)
         for app_id in app.config["apps"]:
             info = find_app(app_id)
             row = Gtk.Box(spacing=12)

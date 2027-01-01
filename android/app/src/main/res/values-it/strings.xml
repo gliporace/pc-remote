@@ -105,6 +105,17 @@
     <string name="home_short">Inizio</string>
     <string name="end_short">Fine</string>
     <string name="delete_short">Canc</string>
+    <string name="background">Sfondo</string>
+    <string name="background_of">Sfondo di %1$s</string>
+    <string name="choose_photo">Usa una foto del telefono</string>
+    <string name="background_previous">Quello di prima</string>
+    <string name="background_photo">Foto del telefono</string>
+    <string name="background_disabled">Per cambiare lo sfondo, attiva “Sfondo” sotto il nome di questo telefono in PC Remote sul computer.</string>
+    <string name="error_image">Questa immagine non si può usare</string>
+    <string name="slideshow">Presentazione</string>
+    <string name="slideshow_help">Cambia lo sfondo da sola. Si ferma quando ne scegli uno.</string>
+    <string name="my_backgrounds">I miei sfondi</string>
+    <string name="system_backgrounds">Sfondi del sistema</string>
     <plurals name="available">
         <item quantity="one">%d aggiornamento disponibile</item>
         <item quantity="many">%d aggiornamenti disponibili</item>

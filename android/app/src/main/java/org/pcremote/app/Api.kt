@@ -74,8 +74,17 @@ data class ComputerState(
     val system: SystemState? = null, // also missing in version 1 of the service
     val updates: Updates? = null,
     val wake: WakeAddress? = null,
-    val keyboard: Boolean? = null, // whether it's allowed, null if the computer can't do it
+    // Whether they're allowed, null if the computer can't do it
+    val keyboard: Boolean? = null,
+    val wallpaper: Boolean? = null,
 )
+
+enum class WallpaperKind { PREVIOUS, PHOTO, USER, SYSTEM }
+
+data class Wallpaper(val id: String, val kind: WallpaperKind, val name: String)
+
+/** The slideshow is null if the computer doesn't have it. */
+data class Wallpapers(val items: List<Wallpaper>, val current: String?, val slideshow: Boolean?)
 
 /** Keys which don't correspond to a character. */
 enum class Key { LEFT, RIGHT, UP, DOWN, HOME, END }
@@ -182,10 +191,10 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
 
     private suspend fun get(path: String) = execute(Request.Builder().url(url(path).build()).build())
 
-    private suspend fun post(path: String, vararg body: Pair<String, String>) =
+    private suspend fun post(path: String, vararg body: Pair<String, Any>) =
         execute(postRequest(path, *body))
 
-    private fun postRequest(path: String, vararg body: Pair<String, String>) =
+    private fun postRequest(path: String, vararg body: Pair<String, Any>) =
         Request.Builder().url(url(path).build()).post(JSONObject(body.toMap()).toString().toRequestBody(JSON)).build()
 
     /**
@@ -226,6 +235,7 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
             updates = json.optJSONObject("updates")?.let(::parseUpdates),
             wake = json.optJSONObject("wake")?.run { WakeAddress(getString("mac"), getString("broadcast")) },
             keyboard = if (json.isNull("keyboard")) null else json.getBoolean("keyboard"),
+            wallpaper = if (json.isNull("wallpaper")) null else json.getBoolean("wallpaper"),
         )
     }
 
@@ -285,6 +295,36 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
 
     suspend fun press(key: Key) {
         execute(postRequest("keyboard", "key" to key.name.lowercase()), onceClient)
+    }
+
+    suspend fun wallpapers(): Wallpapers {
+        val json = get("wallpapers")
+        val items = json.getJSONArray("items")
+        return Wallpapers(
+            List(items.length()) { i ->
+                items.getJSONObject(i).run {
+                    val kind = WallpaperKind.entries.find { it.name.equals(getString("kind"), ignoreCase = true) }
+                    Wallpaper(getString("id"), kind ?: WallpaperKind.SYSTEM, getString("name"))
+                }
+            },
+            if (json.isNull("current")) null else json.getString("current"),
+            if (json.isNull("slideshow")) null else json.getBoolean("slideshow"),
+        )
+    }
+
+    fun thumbnailUrl(wallpaper: Wallpaper) =
+        url("wallpaper/thumbnail").addQueryParameter("id", wallpaper.id).build().toString()
+
+    suspend fun setWallpaper(wallpaper: Wallpaper) {
+        post("wallpaper", "id" to wallpaper.id)
+    }
+
+    suspend fun setSlideshow(enabled: Boolean) {
+        post("wallpaper", "slideshow" to enabled)
+    }
+
+    suspend fun sendWallpaper(jpeg: ByteArray) {
+        execute(Request.Builder().url(url("wallpaper/image").build()).post(jpeg.toRequestBody("image/jpeg".toMediaType())).build())
     }
 
     suspend fun cancelPower() {

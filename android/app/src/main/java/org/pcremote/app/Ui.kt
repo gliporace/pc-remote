@@ -4,12 +4,22 @@ package org.pcremote.app
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -31,6 +42,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -41,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil.ImageLoader
+import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 
 @Composable
@@ -87,6 +101,7 @@ fun App(model: AppViewModel) {
         is Screen.Details -> model.find(screen.fingerprint)?.let { DetailsScreen(model, it, snackbar) }
         is Screen.Rename -> model.find(screen.fingerprint)?.let { RenameScreen(model, it, snackbar) }
         is Screen.Keyboard -> model.find(screen.fingerprint)?.let { KeyboardScreen(model, it, snackbar) }
+        is Screen.Background -> model.find(screen.fingerprint)?.let { BackgroundScreen(model, it, snackbar) }
     }
 }
 
@@ -97,6 +112,7 @@ private fun Page(
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     button: @Composable () -> Unit = {},
+    scrolls: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
@@ -111,7 +127,8 @@ private fun Page(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
-            Modifier.padding(padding).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.padding(padding).imePadding().fillMaxSize()
+                .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
         )
@@ -313,7 +330,90 @@ private fun RowScope.KeyButton(text: String, @StringRes label: Int, onClick: () 
     ) { Text(text, maxLines = 1) }
 }
 
+// Background
+
+@Composable
+private fun BackgroundScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
+    val context = LocalContext.current
+    val api = remember(computer) { model.api(computer) }
+    val images = remember(api) { ImageLoader.Builder(context).okHttpClient(api.client).build() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { photo ->
+        if (photo != null) model.sendWallpaper(computer, photo)
+    }
+    LaunchedEffect(computer.fingerprint) { model.loadWallpapers(computer) }
+    Page(stringResource(R.string.background_of, computer.label), snackbar, model::back, scrolls = false) {
+        Button(
+            { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            enabled = !model.changingWallpaper,
+        ) { Text(stringResource(R.string.choose_photo)) }
+        // Always there, so that the list doesn't move
+        Box(Modifier.fillMaxWidth().height(4.dp)) {
+            if (model.changingWallpaper) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        val wallpapers = model.wallpapers ?: return@Page
+        wallpapers.slideshow?.let { slideshow ->
+            Row(
+                Modifier.fillMaxWidth().toggleable(slideshow, !model.changingWallpaper, Role.Switch) { model.setSlideshow(computer, it) },
+                Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.slideshow), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.slideshow_help), style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(slideshow, null, enabled = !model.changingWallpaper)
+            }
+        }
+        LazyVerticalGrid(
+            GridCells.Adaptive(150.dp), Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // The ones of the user come first
+            val (system, mine) = wallpapers.items.partition { it.kind == WallpaperKind.SYSTEM }
+            val tile: @Composable LazyGridItemScope.(Wallpaper) -> Unit = { wallpaper ->
+                val current = wallpaper.id == wallpapers.current
+                Card(
+                    { model.setWallpaper(computer, wallpaper) },
+                    Modifier.semantics { selected = current },
+                    enabled = !model.changingWallpaper,
+                    border = if (current) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
+                ) {
+                    AsyncImage(
+                        api.thumbnailUrl(wallpaper), null, images,
+                        Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop,
+                    )
+                    val name = when (wallpaper.kind) {
+                        WallpaperKind.PREVIOUS -> stringResource(R.string.background_previous)
+                        WallpaperKind.PHOTO -> stringResource(R.string.background_photo)
+                        WallpaperKind.USER, WallpaperKind.SYSTEM -> wallpaper.name
+                    }
+                    Text(
+                        name, Modifier.padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (current) FontWeight.Bold else null, style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            for ((title, items) in listOf(R.string.my_backgrounds to mine, R.string.system_backgrounds to system)) {
+                if (items.isEmpty()) continue
+                item(title, { GridItemSpan(maxLineSpan) }) {
+                    Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
+                }
+                items(items, { it.id }, itemContent = tile)
+            }
+        }
+    }
+}
+
 // A computer
+
+@Composable
+private fun LinkCard(@DrawableRes icon: Int, @StringRes label: Int, onClick: () -> Unit) {
+    Card(onClick, Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            Icon(icon)
+            Text(stringResource(label), style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
 
 @Composable
 private fun DetailsScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
@@ -402,16 +502,16 @@ private fun Controls(model: AppViewModel, computer: Computer, state: ComputerSta
     }
     state.system?.let { SystemCard(it) }
     if (state.keyboard == true) {
-        Card({ model.show(Screen.Keyboard(computer.fingerprint)) }, Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                Icon(R.drawable.ic_keyboard)
-                Text(stringResource(R.string.keyboard), style = MaterialTheme.typography.titleMedium)
-            }
-        }
+        LinkCard(R.drawable.ic_keyboard, R.string.keyboard) { model.show(Screen.Keyboard(computer.fingerprint)) }
     } else if (state.keyboard == false) {
         Text(stringResource(R.string.keyboard_disabled), style = MaterialTheme.typography.bodySmall)
     }
-    if (state.apps.isEmpty() && state.power.isEmpty() && state.updates == null && state.keyboard != true) {
+    if (state.wallpaper == true) {
+        LinkCard(R.drawable.ic_image, R.string.background) { model.show(Screen.Background(computer.fingerprint)) }
+    } else if (state.wallpaper == false) {
+        Text(stringResource(R.string.background_disabled), style = MaterialTheme.typography.bodySmall)
+    }
+    if (state.apps.isEmpty() && state.power.isEmpty() && state.updates == null && state.keyboard != true && state.wallpaper != true) {
         Text(stringResource(R.string.nothing_allowed))
         return
     }

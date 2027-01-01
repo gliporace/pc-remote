@@ -30,6 +30,8 @@ os.environ["PC_REMOTE_DRY_RUN"] = "1"  # never turn off the computer running the
 TMP = tempfile.mkdtemp(prefix="pc-remote-test")
 os.environ["XDG_CONFIG_HOME"] = TMP + "/config"
 os.environ["XDG_DATA_HOME"] = TMP + "/data"
+os.environ["GSETTINGS_BACKEND"] = "memory"  # nor change its settings
+os.environ["XDG_CURRENT_DESKTOP"] = "X-Cinnamon"
 SERVE = sys.argv[2] if sys.argv[1:2] == ["--serve"] else None
 CODE = sys.argv[1] if len(sys.argv) == 2 else str(Path(__file__).resolve().parents[1] / "usr/lib/pc-remote")
 PORT = int(os.environ.get("PC_REMOTE_TEST_PORT", 18770))
@@ -46,7 +48,7 @@ with open(TMP + "/config/pc-remote/config.json", "w") as f:
 sys.path.insert(0, CODE)
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 import server
 import service
 from service import on_main
@@ -270,6 +272,116 @@ class FakeKeyboard:
 
     def close(self):
         pass
+
+
+def picture(name, color, width=1600, height=900):
+    path = f"{TMP}/{name}.jpg"
+    pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, width, height)
+    pixbuf.fill(color << 8 | 0xff)
+    pixbuf.savev(path, "jpeg", [], [])
+    return path
+
+
+def create_wallpapers(app):
+    """Some backgrounds of the system, and another one chosen by the user"""
+    os.makedirs(TMP + "/lists")
+    items = "".join(f"<wallpaper deleted='{deleted}'><name>{name}</name><filename>{path}</filename></wallpaper>"
+                    for name, path, deleted in (("Red", picture("red", 0xc03030), "false"),
+                                                ("Green &amp; blue", picture("green", 0x30a090), "false"),
+                                                ("Missing", "/missing.jpg", "false"),
+                                                ("Deleted", picture("deleted", 0), "true")))
+    Path(TMP, "lists", "test.xml").write_text("<!DOCTYPE wallpapers SYSTEM 'a.dtd'><wallpapers>" + items + "</wallpapers>")
+    Path(TMP, "lists", "broken.xml").write_text("<wallpapers>")
+    folder = TMP + "/My pictures"
+    os.makedirs(folder + "/subfolder")
+    os.makedirs(folder + "/directory.jpg")
+    for name in ("Sea è", "subfolder/hidden", ".hidden"):
+        os.rename(picture("tmp", 0x205080, 900, 1600), f"{folder}/{name}.jpg")
+    Path(folder, "notes.txt").write_text("x")
+    Path(folder, "broken.png").write_text("x")
+    Path(os.fsdecode(os.fsencode(folder) + b"/bad\xff.jpg")).write_bytes(Path(folder, "Sea è.jpg").read_bytes())
+    os.makedirs(TMP + "/config/cinnamon/backgrounds")
+    Path(TMP, "config/cinnamon/backgrounds/user-folders.lst").write_text(f"{folder}\n/missing\nrelative\n\n")
+    wallpaper = app.backend.wallpaper
+    wallpaper.lists = [TMP + "/lists", TMP + "/nothing"]
+    mine = "file://" + picture("my own è", 0x8040a0).replace(" ", "%20").replace("è", "%C3%A8")
+    on_main(wallpaper.settings.set_string, "picture-uri", mine)
+    return mine
+
+
+def send_image(data, content_type="image/jpeg", auth=None):
+    connection = connect()
+    try:
+        connection.request("POST", "/api/wallpaper/image", data,
+                           {"Authorization": "Bearer " + (auth or token), "Content-Type": content_type})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    except OSError:
+        return "closed", None
+    finally:
+        connection.close()
+
+
+def test_wallpaper(app, ident):
+    wallpaper = app.backend.wallpaper
+    settings = wallpaper.settings
+    mine = create_wallpapers(app)
+
+    def listed():
+        state = call("/api/wallpapers")[1]
+        return {i["name"] or i["kind"]: i["id"] for i in state["items"]}, state["current"]
+
+    def uri():
+        return on_main(settings.get_string, "picture-uri")
+
+    items, current = listed()
+    check("wallpapers", list(items) == ["previous", "bad?", "broken", "Sea è", "Red", "Green & blue"] and current == items["previous"], items)
+    status, data = call("/api/wallpaper/thumbnail?id=" + items["Red"])
+    check("thumbnail", status == 200 and data[:2] == b"\xff\xd8" and len(data) < 20000)
+    status, data = call("/api/wallpaper/thumbnail?id=" + items["bad?"])
+    check("thumbnail of the user", status == 200 and data[:2] == b"\xff\xd8")
+    check("thumbnail of a broken picture", call("/api/wallpaper/thumbnail?id=" + items["broken"])[0] == 404)
+    check("unknown wallpaper", call("/api/wallpaper", {"id": "/etc/passwd"})[0] == 404
+          and call("/api/wallpaper/thumbnail?id=../x")[0] == 404 and uri() == mine)
+    on_main(wallpaper.slideshow.set_boolean, "slideshow-enabled", True)
+    on_main(settings.set_string, "picture-options", "none")
+    check("set wallpaper", call("/api/wallpaper", {"id": items["Red"]})[0] == 200 and uri() == f"file://{TMP}/red.jpg")
+    check("no slideshow", not on_main(wallpaper.slideshow.get_boolean, "slideshow-enabled")
+          and on_main(settings.get_string, "picture-options") == "zoom")
+    for enabled in (True, False):
+        check("slideshow %s" % enabled, call("/api/wallpaper", {"slideshow": enabled})[0] == 200
+              and call("/api/wallpapers")[1]["slideshow"] is enabled
+              and on_main(wallpaper.slideshow.get_boolean, "slideshow-enabled") is enabled)
+    check("the previous is still there", listed() == (items, items["Red"]))
+
+    check("wallpaper of the user", call("/api/wallpaper", {"id": items["Sea è"]})[0] == 200
+          and uri().endswith("/My%20pictures/Sea%20%C3%A8.jpg") and listed() == (items, items["Sea è"]))
+    call("/api/wallpaper", {"id": items["Red"]})
+    check("it isn't the previous", listed() == (items, items["Red"]))
+
+    photo = Path(picture("photo", 0x202020, 3000, 4000)).read_bytes()
+    check("send a photo", send_image(photo)[0] == 200)
+    first = uri()
+    items, current = listed()
+    check("photo in use", items.get("photo") == current and Path(first[7:]).read_bytes() == photo)
+    check("photo is private", os.stat(os.path.dirname(first[7:])).st_mode & 0o77 == 0)
+    check("send another", send_image(photo)[0] == 200 and uri() != first and not os.path.exists(first[7:])
+          and os.path.exists(uri()[7:]))
+    second = uri()
+    for name, args in (("garbage", (b"\xff\xd8garbage",)), ("empty", (b"",)), ("truncated", (photo[:len(photo) // 2],)),
+                       ("type", (photo, "image/png")), ("token", (photo, "image/jpeg", "wrong")),
+                       ("too large", (b"x" * (17 * 1024 * 1024),))):
+        status = send_image(*args)[0]
+        check("refused photo: " + name, status in (400, 401, 413, 415, "closed") and uri() == second, status)
+    big = picture("big", 0, 9000, 6000)
+    check("refused photo: too many pixels", send_image(Path(big).read_bytes()) == (400, {"error": "bad_image"}))
+    check("only one photo is kept", len(wallpaper._photos()) == 1)
+    check("back to the previous", call("/api/wallpaper", {"id": items["previous"]})[0] == 200 and uri() == mine)
+    app.devices.set_permission(ident, "wallpaper", False)
+    check("no wallpaper", call("/api/wallpapers")[0] == 403 and call("/api/wallpaper", {"id": items["Red"]})[0] == 403
+          and call("/api/wallpaper/thumbnail?id=" + items["Red"])[0] == 403
+          and send_image(photo)[0] in (403, "closed") and call("/api/state")[1]["wallpaper"] is False and uri() == mine)
+    app.devices.set_permission(ident, "wallpaper", True)
 
 
 def test_keyboard(app, ident):
@@ -553,6 +665,7 @@ def test(app):
 
     # Permissions
     ident = app.devices.list()[0]["id"]
+    test_wallpaper(app, ident)
     test_keyboard(app, ident)
     on_main(window.refresh)
     on_main(window.present)
@@ -597,6 +710,7 @@ def serve(app):
     """Pairs when the file "accept" appears, writes the code in "code" """
     on_main(app.activate_settings)
     app.backend.power_control.run = lambda action: Path(SERVE, action).touch()
+    create_wallpapers(app)
     on_main(app.window.on_pair, None)
     Path(SERVE, "ready").touch()
     app.backend.updates.on = True
@@ -609,6 +723,8 @@ def serve(app):
             if Path(SERVE, "accept").exists():
                 on_main(app.window.on_decide, None, True)
                 app.devices.set_permission(app.devices.list()[0]["id"], "keyboard", True)
+        uri = on_main(app.backend.wallpaper.settings.get_string, "picture-uri")
+        Path(SERVE, "wallpaper").write_text(uri)
         # Turned off and on by the test
         for name in ("off", "on"):
             if Path(SERVE, name).exists():

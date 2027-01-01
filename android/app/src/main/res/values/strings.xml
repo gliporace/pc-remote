@@ -105,6 +105,17 @@
     <string name="home_short">Home</string>
     <string name="end_short">End</string>
     <string name="delete_short">Del</string>
+    <string name="background">Background</string>
+    <string name="background_of">Background of %1$s</string>
+    <string name="choose_photo">Use a photo of the phone</string>
+    <string name="background_previous">The one before</string>
+    <string name="background_photo">Photo of the phone</string>
+    <string name="background_disabled">To change the background, tick “Background” under the name of this phone in PC Remote on the computer.</string>
+    <string name="error_image">This image can’t be used</string>
+    <string name="slideshow">Slideshow</string>
+    <string name="slideshow_help">Changes the background by itself. It stops when you choose one.</string>
+    <string name="my_backgrounds">My backgrounds</string>
+    <string name="system_backgrounds">Backgrounds of the system</string>
     <plurals name="available">
         <item quantity="one">%d update available</item>
         <item quantity="other">%d updates available</item>

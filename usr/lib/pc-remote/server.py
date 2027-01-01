@@ -21,9 +21,10 @@ from urllib.parse import parse_qs, urlsplit
 
 API_VERSION = 1
 MAX_BODY = 16 * 1024
+MAX_IMAGE = 16 * 1024 * 1024
 PAIRING_LIFETIME = 180  # seconds
 NONCE_SIZE = 32
-PERMISSIONS = ("apps", "power", "updates")  # of a new phone. "keyboard" allows everything, so it has to be chosen.
+PERMISSIONS = ("apps", "power", "updates", "wallpaper")  # of a new phone. "keyboard" allows everything, so it has to be chosen.
 
 
 class ApiError(Exception):
@@ -250,16 +251,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         try:
+            image = method == "POST" and self.path == "/api/wallpaper/image"
             # Always consume the body, or it'd be parsed as the next request
-            body = self._read_body() if method == "POST" else {}
+            body = self._read_body() if method == "POST" and not image else {}
             if self.server.stopped:
                 self.close_connection = True
                 raise ApiError(503, "stopped")
+            if image:
+                self._send_json(200, self._receive_image())
+                return
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             result = self._route(method, url.path, query, body)
             if isinstance(result, bytes):
-                self._send(200, result, "image/png")
+                self._send(200, result, "image/jpeg" if result.startswith(b"\xff\xd8") else "image/png")
             else:
                 self._send_json(200, result)
         except ApiError as e:
@@ -270,15 +275,33 @@ class Handler(BaseHTTPRequestHandler):
             print("Error on %s: %r" % (urlsplit(self.path).path, e))
             self._send_json(500, {"error": "internal"})
 
-    def _read_body(self):
+    def _receive_image(self):
+        # It's large: only read it from the phones which may send it
+        close, self.close_connection = self.close_connection, True
+        if "wallpaper" not in self._device()["permissions"]:
+            raise ApiError(403, "forbidden")
+        if self.headers.get("Content-Type") != "image/jpeg":
+            raise ApiError(415, "bad_request")
+        length = self._length(MAX_IMAGE)
+        data = self.rfile.read(length)
+        if len(data) < length:
+            raise ApiError(400, "bad_request")
+        self.close_connection = close
+        self.server.backend.wallpaper.set_photo(data)
+        return {"ok": True}
+
+    def _length(self, limit):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if length < 0 or length > MAX_BODY or self.headers.get("Transfer-Encoding"):
+        if length < 0 or length > limit or self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             raise ApiError(413, "bad_request")
-        raw = self.rfile.read(length)
+        return length
+
+    def _read_body(self):
+        raw = self.rfile.read(self._length(MAX_BODY))
         # Requiring JSON keeps web pages from sending simple cross-site requests
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
             raise ApiError(415, "bad_request")
@@ -355,6 +378,19 @@ class Handler(BaseHTTPRequestHandler):
         if request == ("POST", "/api/updates"):
             need("updates")
             backend.update(str(body.get("action", "")), device["name"])
+            return {"ok": True}
+        if request == ("GET", "/api/wallpapers"):
+            need("wallpaper")
+            return backend.wallpaper.get()
+        if request == ("GET", "/api/wallpaper/thumbnail"):
+            need("wallpaper")
+            return backend.wallpaper.get_thumbnail(query.get("id", ""))
+        if request == ("POST", "/api/wallpaper"):
+            need("wallpaper")
+            if "slideshow" in body:
+                backend.wallpaper.set_slideshow(body["slideshow"] is True)
+            else:
+                backend.wallpaper.set(str(body.get("id", "")))
             return {"ok": True}
         if request == ("POST", "/api/keyboard"):
             need("keyboard")

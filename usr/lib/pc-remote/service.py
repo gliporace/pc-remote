@@ -11,6 +11,7 @@ from server import API_VERSION, ApiError
 from system_status import SystemStatus
 from updates import Updates
 from wake import Wake
+from wallpaper import Wallpaper
 
 SERVICE_TYPE = "_pcremote._tcp"
 POWER_DELAY = 20  # seconds left to cancel, on the phone or on the computer
@@ -103,6 +104,7 @@ class Backend:
         self.system = SystemStatus()
         self.wake = Wake()
         self.keyboard = Keyboard()
+        self.wallpaper = Wallpaper(on_main)
         self.pending = None
         self.timer = 0
         self.icons = {}
@@ -133,8 +135,9 @@ class Backend:
             "system": self.system.get(),
             "updates": self.updates.get() if "updates" in permissions else None,
             "wake": self.wake.get()["address"] if "power" in permissions else None,
-            # None if this computer can't do it
+            # These are None if this computer can't do it
             "keyboard": "keyboard" in permissions if self.keyboard.available() else None,
+            "wallpaper": "wallpaper" in permissions if self.wallpaper.available() else None,
         }
 
     def get_icon(self, app_id):

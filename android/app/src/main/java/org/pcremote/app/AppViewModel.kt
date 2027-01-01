@@ -2,6 +2,9 @@ package org.pcremote.app
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -10,12 +13,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.ImageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -40,6 +51,7 @@ sealed interface Screen {
     /** Also shown after pairing, to check the name. */
     data class Rename(val fingerprint: String) : Screen
     data class Keyboard(val fingerprint: String) : Screen
+    data class Background(val fingerprint: String) : Screen
 }
 
 data class Message(val text: Int, val argument: String? = null)
@@ -55,6 +67,7 @@ fun errorMessage(error: IOException) = Message(
         "updates_disabled" -> R.string.updates_disabled
         "update_failed" -> R.string.error_update_failed
         "forbidden" -> R.string.error_forbidden
+        "bad_image" -> R.string.error_image
         "not_pc_remote" -> R.string.error_not_pc_remote
         else -> R.string.error_generic
     }
@@ -124,6 +137,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is Screen.Pair -> Screen.Add
             is Screen.Rename -> Screen.Details(here.fingerprint)
             is Screen.Keyboard -> Screen.Details(here.fingerprint)
+            is Screen.Background -> Screen.Details(here.fingerprint)
             else -> Screen.Home
         }
     )
@@ -322,6 +336,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 typingErrors++
                 message = errorMessage(e)
             }
+        }
+    }
+
+    // Background
+
+    /** The ones of the computer whose screen is open, null until they're known. */
+    var wallpapers by mutableStateOf<Wallpapers?>(null)
+        private set
+    var changingWallpaper by mutableStateOf(false)
+        private set
+
+    fun loadWallpapers(computer: Computer) {
+        wallpapers = null
+        changeWallpaper(computer) {}
+    }
+
+    fun setWallpaper(computer: Computer, wallpaper: Wallpaper) = changeWallpaper(computer) { it.setWallpaper(wallpaper) }
+
+    fun setSlideshow(computer: Computer, enabled: Boolean) = changeWallpaper(computer) { it.setSlideshow(enabled) }
+
+    fun sendWallpaper(computer: Computer, photo: Uri) = changeWallpaper(computer) { api ->
+        val jpeg = loadPhoto(photo)
+        if (jpeg == null) message = Message(R.string.error_image) else api.sendWallpaper(jpeg)
+    }
+
+    private fun changeWallpaper(computer: Computer, change: suspend (Api) -> Unit) {
+        if (changingWallpaper) return
+        changingWallpaper = true
+        viewModelScope.launch {
+            try {
+                val api = api(computer)
+                change(api)
+                wallpapers = api.wallpapers()
+            } catch (e: IOException) {
+                message = errorMessage(e)
+            } finally {
+                changingWallpaper = false
+            }
+        }
+    }
+
+    /** As JPEG, upright and not larger than a 4K screen needs. */
+    private suspend fun loadPhoto(photo: Uri): ByteArray? {
+        val context = getApplication<Application>()
+        val request = ImageRequest.Builder(context).data(photo).size(3840).scale(Scale.FIT).precision(Precision.INEXACT)
+            .allowHardware(false).memoryCachePolicy(CachePolicy.DISABLED).build()
+        val loader = ImageLoader(context)
+        try {
+            val bitmap = (loader.execute(request).drawable as? BitmapDrawable)?.bitmap ?: return null
+            return withContext(Dispatchers.Default) {
+                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+            }
+        } finally {
+            loader.shutdown()
         }
     }
 

@@ -124,6 +124,58 @@ class AppTest {
         compose.onNodeWithContentDescription("Indietro").performClick()
         waitFor("Alimentazione")
 
+        // Background
+        fun wallpaper() = File(directory, "wallpaper").readText()
+        fun selected(name: String) = waitUntil {
+            compose.onAllNodes(hasText(name) and isSelected() and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        val before = wallpaper()
+        click("Sfondo")
+        waitFor("Sfondo di Salotto")
+        selected("Quello di prima")
+        waitFor("I miei sfondi")
+        waitFor("Sfondi del sistema")
+        click("Sea è")
+        selected("Sea è")
+        fun slideshow(on: Boolean) = waitUntil {
+            val node = hasText("Presentazione") and isEnabled() and if (on) isOn() else isOff()
+            compose.onAllNodes(node).fetchSemanticsNodes().isNotEmpty()
+        }
+        slideshow(false)
+        click("Presentazione")
+        slideshow(true)
+        click("Green & blue")
+        slideshow(false) // choosing one stops it
+        selected("Green & blue")
+        waitUntil { wallpaper().endsWith("/green.jpg") }
+        // A photo taken with the phone upright: the camera saves it lying down, with a note
+        val photo = File(directory, "photo.jpg")
+        Bitmap.createBitmap(6000, 3000, Bitmap.Config.ARGB_8888).run {
+            eraseColor(android.graphics.Color.rgb(230, 160, 30))
+            photo.outputStream().use { compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        }
+        android.media.ExifInterface(photo.path).run {
+            setAttribute("Orientation", "6")
+            saveAttributes()
+        }
+        val viewModel = androidx.lifecycle.ViewModelProvider(compose.activity)[AppViewModel::class.java]
+        compose.runOnUiThread { viewModel.sendWallpaper(viewModel.computers.single(), android.net.Uri.fromFile(photo)) }
+        selected("Foto del telefono")
+        waitUntil { "/wallpapers/" in wallpaper() }
+        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(wallpaper().removePrefix("file://"), size)
+        assertEquals(1920 to 3840, size.outWidth to size.outHeight)
+        Thread.sleep(1000) // the thumbnails
+        shot("10-background")
+        compose.runOnUiThread { viewModel.sendWallpaper(viewModel.computers.single(), android.net.Uri.fromFile(File(directory, "code"))) }
+        waitFor("Questa immagine non si può usare")
+        compose.runOnUiThread { viewModel.message = null } // it would cover the buttons at the bottom
+        click("Quello di prima")
+        selected("Quello di prima")
+        waitUntil { wallpaper() == before }
+        compose.onNodeWithContentDescription("Indietro").performClick()
+        waitFor("Alimentazione")
+
         click("Spegni")
         waitFor("Spegnere Salotto?")
         click("Annulla")
