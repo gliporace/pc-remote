@@ -41,7 +41,7 @@ with open(TMP + "/config/pc-remote/config.json", "w") as f:
 sys.path.insert(0, CODE)
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib
+from gi.repository import Gdk, Gio, GLib
 import server
 import service
 from service import on_main
@@ -51,6 +51,7 @@ import wake
 
 module = runpy.run_path(CODE + "/pc-remote.py", run_name="pc_remote")
 failures = 0
+stopped = threading.Event()
 token = None
 
 
@@ -243,6 +244,45 @@ def test_helper():
         "/usr/bin/mintupdate-cli", "--yes", "--keep-configuration", "--ignore=a,b", "upgrade"])
 
 
+def click_tray(button):
+    """What the panel does when the icon is clicked"""
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    names = bus.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "ListNames", None, None, 0, -1, None)
+    name = next(n for n in names.unpack()[0] if n.startswith("org.x.StatusIcon."))
+    managed = bus.call_sync(name, "/org/x/StatusIcon", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+                            None, None, 0, -1, None).unpack()[0]
+    for method in ("ButtonPress", "ButtonRelease"):
+        bus.call_sync(name, next(iter(managed)), "org.x.StatusIcon", method,
+                      GLib.Variant("(iiuui)", (10, 10, button, 0, 0)), None, 0, 5000, None)
+    time.sleep(.5)
+
+
+def test_tray(app):
+    if app.tray is None:
+        print("SKIP tray: XApp isn't installed")
+        return
+    on_main(app.window.close)
+    time.sleep(.5)
+    check("closed to the tray", app.window is None and call("/api/info")[0] == 200)
+    click_tray(1)
+    check("opened from the tray", app.window is not None and app.window.get_visible())
+    on_main(app.window.switch.set_active, False)
+    on_main(app.window.close)
+    time.sleep(.5)
+    click_tray(1)
+    check("the icon stays when disabled", app.window is not None)
+    screenshot(app.window, "tray")
+    on_main(app.window.switch.set_active, True)
+    on_main(app.window.close)
+    time.sleep(.3)
+    items = app.tray_menu.get_children()
+    check("menu", len(items) == 2)
+    on_main(items[0].activate)
+    check("opened from the menu", app.window is not None)
+    # Last: the process ends. main() checks that it does.
+    on_main(items[1].activate)
+
+
 def test_updates(app):
     fake = app.backend.updates
     on_main(app.window.updates_switch.set_active, True)
@@ -387,6 +427,7 @@ def test(app):
 
     # Settings
     autostart = TMP + "/config/autostart/pc-remote.desktop"
+    check("autostart by default", os.path.exists(autostart) is False and not window.autostart_switch.get_active())
     on_main(window.switch.set_active, False)
     try:
         call("/api/info")
@@ -394,10 +435,20 @@ def test(app):
     except OSError:
         check("off", not os.path.exists(autostart))
     on_main(window.switch.set_active, True)
-    check("on again", call("/api/info")[0] == 200 and os.path.exists(autostart))
-    on_main(window.destroy)
-    time.sleep(.3)
-    check("alive without a window", call("/api/info")[0] == 200)
+    check("on again", call("/api/info")[0] == 200 and os.path.exists(autostart) and window.autostart_switch.get_active())
+    on_main(window.autostart_switch.set_active, False)
+    check("autostart off", not os.path.exists(autostart))
+    on_main(window.switch.set_active, False)
+    on_main(window.switch.set_active, True)
+    check("autostart choice is kept", not os.path.exists(autostart) and call("/api/info")[0] == 200)
+    on_main(window.autostart_switch.set_active, True)
+    with open(autostart, "a") as f:
+        f.write("X-GNOME-Autostart-enabled=false\n")
+    check("disabled by the desktop", not module["is_autostart"]())
+    on_main(window.autostart_switch.set_active, False)
+    on_main(window.autostart_switch.set_active, True)
+    check("autostart on", module["is_autostart"]())
+    test_tray(app)
 
 
 def serve(app):
@@ -437,17 +488,29 @@ def main(app):
         global failures
         failures += 1
         traceback.print_exc()
+    if not SERVE and not failures:
+        time.sleep(3)
+        check("quit", stopped.is_set())
     print("FAILURES:", failures, flush=True)
     os._exit(1 if failures else 0)
 
 
 class TestApplication(module["Application"]):
+    def show_window(self, *_args):
+        self.activate_settings()
+
     def activate_settings(self):
+        if self.window is not None:
+            return
         self.window = module["SettingsWindow"](self)
         self.window.connect("destroy", self.on_window_closed)
         self.window.present()
 
 
+# Pretends to be the panel, or the icon would use the old protocol
+Gio.bus_own_name(Gio.BusType.SESSION, "org.x.StatusIconMonitor.test", Gio.BusNameOwnerFlags.NONE, None, None, None)
 application = TestApplication()
 GLib.timeout_add(500, lambda: threading.Thread(target=main, args=(application,), daemon=True).start())
 application.run(["pc-remote", "--service"])
+stopped.set()
+time.sleep(10)  # the thread ends the process

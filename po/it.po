@@ -97,3 +97,18 @@ msgstr "Wake-on-LAN deve essere attivo anche nel BIOS. Poi apri una volta questo
 
 msgid "It needs a wired connection with Wake-on-LAN."
 msgstr "Serve una connessione via cavo con Wake-on-LAN."
+
+msgid "Open"
+msgstr "Apri"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "Start automatically after login"
+msgstr "Avvia automaticamente dopo l'accesso"
+
+msgid "Closing this window leaves PC Remote running, with an icon in the panel."
+msgstr "Chiudendo questa finestra PC Remote resta attivo, con un'icona nel pannello."
+
+msgid "Closing this window leaves PC Remote running."
+msgstr "Chiudendo questa finestra PC Remote resta attivo."

@@ -8,7 +8,7 @@ It's made of a small service for the desktop (Python and GTK, tested on Linux Mi
 
 There are no prebuilt packages: build them first, as described in [Development](#development).
 
-- **Computer:** `sudo apt install ./dist/pc-remote_3.0_all.deb`
+- **Computer:** `sudo apt install ./dist/pc-remote_3.1_all.deb`
 - **Phone** (Android 8 or later): copy `dist/pc-remote.apk` to the phone and open it.
 
 ## Usage
@@ -17,7 +17,9 @@ There are no prebuilt packages: build them first, as described in [Development](
 2. Press **Pair a phone**, then choose the computer in the app.
 3. The phone and the computer show a code. If it's the same, accept on the computer.
 
-The service starts when you log in. In its window you can choose what each phone may do, or remove it.
+Closing the window leaves PC Remote running, with an icon in the panel: click it to open the window again, or right-click it
+to quit. After quitting, phones can't control the computer until PC Remote is opened again. It starts by itself when you log
+in, unless you turn off **Start automatically after login**. In its window you can choose what each phone may do, or remove it.
 To install updates from the phone, turn on **Allow phones to install updates**: it asks for the password of an administrator once.
 The list is the one of Linux Mint's Update Manager, without the updates you ignore there.
 

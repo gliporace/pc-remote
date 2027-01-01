@@ -3,7 +3,8 @@
 PC Remote: lets paired phones start applications and turn off this computer.
 
 There is a single process per user. "pc-remote --service" is started with the
-session and stays in the background, "pc-remote" shows its settings.
+session and stays in the background, "pc-remote" shows its settings. Closing
+them leaves an icon in the panel, from which it can be opened again or quit.
 """
 import gettext
 import json
@@ -16,6 +17,12 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk
+
+try:
+    gi.require_version("XApp", "1.0")
+    from gi.repository import XApp
+except (ImportError, ValueError):
+    XApp = None  # no icon in the panel then
 
 from server import DeviceStore, Identity, Pairing, Server, write_private
 from service import Announcer, Backend, find_app, local_address
@@ -49,6 +56,22 @@ def load_config():
     return config
 
 
+def is_autostart():
+    """Whether it starts after the login. It can also be changed by the settings of the desktop."""
+    entry = GLib.KeyFile()
+    try:
+        entry.load_from_file(AUTOSTART_PATH, GLib.KeyFileFlags.NONE)
+    except GLib.Error:
+        return False
+
+    def get(key, default):
+        try:
+            return entry.get_boolean("Desktop Entry", key)
+        except GLib.Error:
+            return default
+    return get("X-GNOME-Autostart-enabled", True) and not get("Hidden", False)
+
+
 def bold(text):
     label = Gtk.Label(label=text, xalign=0)
     label.get_style_context().add_class("heading")
@@ -65,6 +88,7 @@ class Application(Gtk.Application):
         self.held = False
         self.error = None
         self.power_dialog = None
+        self.tray = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -75,15 +99,43 @@ class Application(Gtk.Application):
         self.pairing = Pairing(self.identity.fingerprint, self.devices,
                                lambda name, code: GLib.idle_add(self.on_code, name, code))
         self.backend = Backend(self.config, self.on_pending, self.on_update)
+        if XApp is not None:
+            self.tray = self.create_tray()
         self.apply()
 
     def do_command_line(self, command_line):
         if "--service" not in command_line.get_arguments()[1:]:
-            if self.window is None:
-                self.window = SettingsWindow(self)
-                self.window.connect("destroy", self.on_window_closed)
-            self.window.present()
+            self.show_window()
         return 0
+
+    def show_window(self, *_args):
+        if self.window is None:
+            self.window = SettingsWindow(self)
+            self.window.connect("destroy", self.on_window_closed)
+        self.window.present()
+
+    def create_tray(self):
+        self.tray_menu = Gtk.Menu()
+        for text, callback in ((_("Open"), self.show_window), (_("Quit"), self.on_quit)):
+            item = Gtk.MenuItem(label=text)
+            item.connect("activate", callback)
+            self.tray_menu.append(item)
+        self.tray_menu.show_all()
+        tray = XApp.StatusIcon()
+        tray.set_name(APP)
+        tray.set_icon_name("pc-remote")
+        tray.set_secondary_menu(self.tray_menu)
+        tray.connect("activate", self.on_tray_activate)
+        return tray
+
+    def on_tray_activate(self, _tray, button, _time):
+        if button == 1:  # the others open the menu
+            self.show_window()
+
+    def on_quit(self, *_args):
+        """Really ends the process: phones can't control this computer until it's opened again"""
+        self.backend.cancel_power_on_main()
+        self.quit()
 
     def do_shutdown(self):
         self.stop_server()
@@ -102,13 +154,19 @@ class Application(Gtk.Application):
     def set_enabled(self, enabled):
         self.config["enabled"] = enabled
         self.save()
-        if enabled:
+        if enabled and "autostart" not in self.config:
+            self.set_autostart(True)  # what most people want, until they choose
+        self.apply()
+
+    def set_autostart(self, autostart):
+        self.config["autostart"] = autostart
+        self.save()
+        if autostart:
             os.makedirs(os.path.dirname(AUTOSTART_PATH), exist_ok=True)
             with open(AUTOSTART_PATH, "w", encoding="utf-8") as f:
                 f.write(AUTOSTART)
         elif os.path.exists(AUTOSTART_PATH):
             os.remove(AUTOSTART_PATH)
-        self.apply()
 
     def apply(self):
         """Starts or stops the server, according to the settings"""
@@ -123,12 +181,15 @@ class Application(Gtk.Application):
             except OSError as e:
                 self.error = _("Could not start on port %d: %s") % (port, e.strerror)
                 print(self.error)
-        # Without a window, the process only lives as long as the server
-        if self.config["enabled"] and not self.held:
+        # Without a window, the process lives as long as the server or until the user quits from the icon
+        held = self.config["enabled"] or self.tray is not None
+        if held and not self.held:
             self.hold()
-        elif not self.config["enabled"] and self.held:
+        elif not held and self.held:
             self.release()
-        self.held = self.config["enabled"]
+        self.held = held
+        if self.tray is not None:
+            self.tray.set_tooltip_text("PC Remote" if self.server is not None else "PC Remote (%s)" % _("Disabled"))
 
     def stop_server(self):
         self.pairing.close()
@@ -177,7 +238,7 @@ class Application(Gtk.Application):
 
 class SettingsWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="PC Remote", default_width=520, default_height=620)
+        super().__init__(application=app, title="PC Remote", default_width=520, default_height=680)
         self.app = app
         self.timer = 0
         self.connect("destroy", lambda _w: self.stop_timer())
@@ -189,7 +250,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=18)
         scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scrolled.add(box)
-        self.add(scrolled)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.pack_start(scrolled, True, True, 0)
+        self.add(page)
 
         # Service
         self.switch = Gtk.Switch(active=app.config["enabled"], valign=Gtk.Align.CENTER)
@@ -200,6 +263,12 @@ class SettingsWindow(Gtk.ApplicationWindow):
         box.pack_start(row, False, False, 0)
         self.status = Gtk.Label(xalign=0, wrap=True, selectable=True)
         box.pack_start(self.status, False, False, 0)
+        self.autostart_switch = Gtk.Switch(active=is_autostart(), valign=Gtk.Align.CENTER)
+        self.autostart_handler = self.autostart_switch.connect("notify::active", self.on_autostart_switch)
+        row = Gtk.Box(spacing=12)
+        row.pack_start(bold(_("Start automatically after login")), True, True, 0)
+        row.pack_start(self.autostart_switch, False, False, 0)
+        box.pack_start(row, False, False, 0)
 
         # Pairing
         self.pair_button = Gtk.Button(label=_("Pair a phone"), halign=Gtk.Align.START)
@@ -257,6 +326,19 @@ class SettingsWindow(Gtk.ApplicationWindow):
         button.connect("clicked", self.on_add_app)
         box.pack_start(button, False, False, 0)
 
+        # Quit, always visible
+        page.pack_start(Gtk.Separator(), False, False, 0)
+        if app.tray is not None:
+            text = _("Closing this window leaves PC Remote running, with an icon in the panel.")
+        else:
+            text = _("Closing this window leaves PC Remote running.")
+        row = Gtk.Box(spacing=12, border_width=12)
+        row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True), True, True, 0)
+        button = Gtk.Button(label=_("Quit"), valign=Gtk.Align.CENTER)
+        button.connect("clicked", app.on_quit)
+        row.pack_start(button, False, False, 0)
+        page.pack_start(row, False, False, 0)
+
         self.show_all()
         self.refresh()
 
@@ -304,7 +386,12 @@ class SettingsWindow(Gtk.ApplicationWindow):
     def on_switch(self, switch, _param):
         self.end_pairing()
         self.app.set_enabled(switch.get_active())
+        with self.autostart_switch.handler_block(self.autostart_handler):
+            self.autostart_switch.set_active(is_autostart())
         self.refresh()
+
+    def on_autostart_switch(self, switch, _param):
+        self.app.set_autostart(switch.get_active())
 
     def refresh_updates(self):
         with self.updates_switch.handler_block(self.updates_handler):
