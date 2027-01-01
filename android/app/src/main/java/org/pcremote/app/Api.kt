@@ -74,7 +74,23 @@ data class ComputerState(
     val system: SystemState? = null, // also missing in version 1 of the service
     val updates: Updates? = null,
     val wake: WakeAddress? = null,
+    val keyboard: Boolean? = null, // whether it's allowed, null if the computer can't do it
 )
+
+/** Keys which don't correspond to a character. */
+enum class Key { LEFT, RIGHT, UP, DOWN, HOME, END }
+
+const val BACKSPACE = "\b"
+const val TAB = "\t"
+const val ENTER = "\n"
+const val ESCAPE = "\u001b"
+const val DELETE = "\u007f"
+
+/** What to type to turn a text into another, when the cursor is at its end. */
+fun keystrokes(old: String, new: String): String {
+    val same = old.commonPrefixWith(new).length // never splits an emoji
+    return BACKSPACE.repeat(old.codePointCount(same, old.length)) + new.substring(same)
+}
 
 /** An error reported by the computer, see server.py. */
 class ApiException(val code: String) : IOException(code)
@@ -149,7 +165,10 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
 
     fun iconUrl(app: RemoteApp) = url("icon").addQueryParameter("id", app.id).build().toString()
 
-    private suspend fun execute(request: Request): JSONObject = withContext(Dispatchers.IO) {
+    /** Never sends twice by itself: the text would be typed twice. */
+    private val onceClient by lazy { client.newBuilder().retryOnConnectionFailure(false).build() }
+
+    private suspend fun execute(request: Request, client: OkHttpClient = this.client): JSONObject = withContext(Dispatchers.IO) {
         client.newCall(request).execute().use { response ->
             val json = try {
                 JSONObject(response.body?.string().orEmpty())
@@ -164,7 +183,10 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
     private suspend fun get(path: String) = execute(Request.Builder().url(url(path).build()).build())
 
     private suspend fun post(path: String, vararg body: Pair<String, String>) =
-        execute(Request.Builder().url(url(path).build()).post(JSONObject(body.toMap()).toString().toRequestBody(JSON)).build())
+        execute(postRequest(path, *body))
+
+    private fun postRequest(path: String, vararg body: Pair<String, String>) =
+        Request.Builder().url(url(path).build()).post(JSONObject(body.toMap()).toString().toRequestBody(JSON)).build()
 
     /**
      * Pairs with the computer. Calls onCode with the code to compare, then waits for the answer
@@ -203,6 +225,7 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
             system = json.optJSONObject("system")?.let(::parseSystem),
             updates = json.optJSONObject("updates")?.let(::parseUpdates),
             wake = json.optJSONObject("wake")?.run { WakeAddress(getString("mac"), getString("broadcast")) },
+            keyboard = if (json.isNull("keyboard")) null else json.getBoolean("keyboard"),
         )
     }
 
@@ -254,6 +277,14 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
     /** Looks for updates, or installs them. */
     suspend fun update(upgrade: Boolean) {
         post("updates", "action" to if (upgrade) "upgrade" else "refresh")
+    }
+
+    suspend fun type(text: String) {
+        execute(postRequest("keyboard", "text" to text), onceClient)
+    }
+
+    suspend fun press(key: Key) {
+        execute(postRequest("keyboard", "key" to key.name.lowercase()), onceClient)
     }
 
     suspend fun cancelPower() {

@@ -6,6 +6,7 @@ import time
 
 from gi.repository import Gdk, Gio, GLib, Gtk
 
+from keyboard import Keyboard
 from server import API_VERSION, ApiError
 from system_status import SystemStatus
 from updates import Updates
@@ -101,6 +102,7 @@ class Backend:
         self.updates = Updates()
         self.system = SystemStatus()
         self.wake = Wake()
+        self.keyboard = Keyboard()
         self.pending = None
         self.timer = 0
         self.icons = {}
@@ -131,6 +133,8 @@ class Backend:
             "system": self.system.get(),
             "updates": self.updates.get() if "updates" in permissions else None,
             "wake": self.wake.get()["address"] if "power" in permissions else None,
+            # None if this computer can't do it
+            "keyboard": "keyboard" in permissions if self.keyboard.available() else None,
         }
 
     def get_icon(self, app_id):

@@ -5,7 +5,11 @@ Needs a display. Use its own bus, so it doesn't meet the installed service:
 
     dbus-run-session -- tests/test_service.py [directory of the code]
     dbus-run-session -- tests/test_service.py --serve DIRECTORY   (for the test of the Android app)
+
+The keyboard is only tested with PC_REMOTE_TEST_KEYBOARD=1, because it types in the window which has the focus:
+set it in a nested display (Xephyr with a window manager).
 """
+import ctypes
 import http.client
 import hashlib
 import json
@@ -28,7 +32,8 @@ os.environ["XDG_CONFIG_HOME"] = TMP + "/config"
 os.environ["XDG_DATA_HOME"] = TMP + "/data"
 SERVE = sys.argv[2] if sys.argv[1:2] == ["--serve"] else None
 CODE = sys.argv[1] if len(sys.argv) == 2 else str(Path(__file__).resolve().parents[1] / "usr/lib/pc-remote")
-PORT = 18770
+PORT = int(os.environ.get("PC_REMOTE_TEST_PORT", 18770))
+REAL_KEYBOARD = os.environ.get("PC_REMOTE_TEST_KEYBOARD") == "1" and not SERVE
 
 os.makedirs(TMP + "/data/applications")
 os.makedirs(TMP + "/config/pc-remote")
@@ -41,7 +46,7 @@ with open(TMP + "/config/pc-remote/config.json", "w") as f:
 sys.path.insert(0, CODE)
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, Gio, GLib
+from gi.repository import Gdk, Gio, GLib, Gtk
 import server
 import service
 from service import on_main
@@ -244,6 +249,139 @@ def test_helper():
         "/usr/bin/mintupdate-cli", "--yes", "--keep-configuration", "--ignore=a,b", "upgrade"])
 
 
+class FakeKeyboard:
+    """Edits a string like a text field would"""
+    text = ""
+    keys = []
+
+    def available(self):
+        return True
+
+    def type(self, text):
+        for char in text:
+            self.text = self.text[:-1] if char == "\b" else self.text + char
+        if SERVE:
+            Path(SERVE, "typed").write_text(self.text)
+
+    def press(self, key):
+        self.keys.append(key)
+        if SERVE:
+            Path(SERVE, "keys").write_text(" ".join(self.keys))
+
+    def close(self):
+        pass
+
+
+def test_keyboard(app, ident):
+    check("no keyboard by default", call("/api/state")[1]["keyboard"] is False
+          and call("/api/keyboard", {"text": "a"})[0] == 403)
+    app.devices.set_permission(ident, "keyboard", True)
+    check("keyboard allowed", call("/api/state")[1]["keyboard"] is True)
+    if not REAL_KEYBOARD:
+        check("types", call("/api/keyboard", {"text": "ab\bc"})[0] == 200 and app.backend.keyboard.text == "ac")
+        print("SKIP real keyboard")
+        return
+    for body in ({"text": ""}, {"text": "\x01"}, {"text": "a" * 501}, {"text": "\ud83d"}, {"key": "F4"}, {}):
+        check("refused %.20r" % body, call("/api/keyboard", body) == (400, {"error": "bad_request"}))
+
+    def create():
+        window = Gtk.Window(title="Keyboard test", default_width=400, default_height=200)
+        window.view = Gtk.TextView(accepts_tab=True)
+        window.add(window.view)
+        window.show_all()
+        window.present()
+        return window
+
+    window = on_main(create)
+    time.sleep(1)
+
+    def typed(*bodies):
+        on_main(lambda: window.view.get_buffer().set_text(""))
+        status = [call("/api/keyboard", body)[0] for body in bodies]
+        time.sleep(.3)
+        if set(status) != {200}:
+            return status
+        return on_main(lambda: window.view.get_buffer().get_property("text"))
+
+    def expect(name, text, *bodies):
+        actual = typed(*(bodies or [{"text": text}]))
+        check("types " + name, actual == text, repr(actual))
+
+    sentence = "Perché costa 5 €? L'età è \"ok\": ñ ß Ω"
+    expect("accents", sentence)
+    expect("symbols", "".join(map(chr, range(0x20, 0x7f))))
+    expect("other scripts", "日本語 Привет 😀👍")
+    expect("many characters", "".join(map(chr, range(0x4e00, 0x4e00 + 300))))
+    expect("lines", "a\n\tb")
+    expect("corrections", "casa", {"text": "cosa\b\b\basa"})
+    expect("keys", "xabyc", {"text": "abc"}, {"key": "left"}, {"text": "y"}, {"key": "home"}, {"text": "x"})
+    expect("delete", "bc", {"text": "abc"}, {"key": "home"}, {"text": "\x7f"})
+    start = time.monotonic()
+    expect("a long text", "Testo di prova, " * 31)
+    print("     500 characters in %.1f s" % (time.monotonic() - start))
+
+    def caps_lock():
+        from Xlib import X, XK, display
+        from Xlib.ext import xtest
+        d = display.Display()
+        for event in (X.KeyPress, X.KeyRelease):
+            xtest.fake_input(d, event, d.keysym_to_keycode(XK.XK_Caps_Lock))
+        d.sync()
+        locked = bool(d.screen().root.query_pointer().mask & X.LockMask)
+        d.close()
+        return locked
+
+    check("caps lock on", caps_lock())
+    expect("with caps lock", sentence)
+    check("caps lock restored", not caps_lock())
+    subprocess.run(["setxkbmap", "ru,it"], check=True)
+    time.sleep(.5)
+    expect("after changing layout", sentence)
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    display = ctypes.c_void_p(x11.XOpenDisplay(None))
+    for group in (1, 0):
+        x11.XkbLockGroup(display, 0x100, group)
+        x11.XSync(display, 0)
+        expect("with layout %d" % (group + 1), sentence)
+    x11.XCloseDisplay(display)
+    subprocess.run(["setxkbmap", "us,us,us", "-variant", "alt-intl,,"], check=True)
+    time.sleep(.5)
+
+    def keycodes():
+        return subprocess.run(["xmodmap", "-pke"], capture_output=True, text=True, check=True).stdout
+
+    app.backend.keyboard.close()
+    clean = keycodes()
+    check("nothing left", "egrave egrave egrave" not in clean, clean)
+    expect("with dead keys", "'e \"a ~n ^o `")
+
+    # Killed without cleaning up: the keycodes are used again
+    keyboard = app.backend.keyboard
+    before = set(keyboard.assigned.values())
+    keyboard.display = None
+    expect("after a crash", sentence)
+    check("keycodes are used again", len(before) > 5 and bool(before & set(keyboard.assigned.values())))
+    used = keycodes()
+    keyboard.close()
+    after = keycodes()
+    check("keyboard restored", used != clean and after == clean,
+          sorted(set(after.splitlines()) ^ set(clean.splitlines())))
+    expect("again after closing", sentence)
+
+    # Another program
+    zenity = subprocess.Popen(["zenity", "--entry"], stdout=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    call("/api/keyboard", {"text": sentence + "\n"})
+    try:
+        output = zenity.communicate(timeout=5)[0]
+    except subprocess.TimeoutExpired:
+        zenity.kill()
+        output = "nothing"
+    check("types in another program", output == sentence + "\n", output)
+    on_main(window.destroy)
+
+
 def click_tray(button):
     """What the panel does when the icon is clicked"""
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -415,6 +553,10 @@ def test(app):
 
     # Permissions
     ident = app.devices.list()[0]["id"]
+    test_keyboard(app, ident)
+    on_main(window.refresh)
+    on_main(window.present)
+    screenshot(window, "permissions")
     app.devices.set_permission(ident, "updates", False)
     check("no updates", call("/api/updates", {"action": "refresh"})[0] == 403 and call("/api/state")[1]["updates"] is None)
     app.devices.set_permission(ident, "power", False)
@@ -466,6 +608,7 @@ def serve(app):
             Path(SERVE, "code").write_text(app.window.code_label.get_text())
             if Path(SERVE, "accept").exists():
                 on_main(app.window.on_decide, None, True)
+                app.devices.set_permission(app.devices.list()[0]["id"], "keyboard", True)
         # Turned off and on by the test
         for name in ("off", "on"):
             if Path(SERVE, name).exists():
@@ -482,6 +625,8 @@ def serve(app):
 def main(app):
     app.backend.updates = FakeUpdates()
     app.backend.wake = FakeWake()
+    if not REAL_KEYBOARD:
+        app.backend.keyboard = FakeKeyboard()
     try:
         serve(app) if SERVE else test(app)
     except BaseException:

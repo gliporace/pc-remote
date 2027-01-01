@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: PC Remote <root@localhost>
 Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, openssl, pkexec | policykit-1
-Recommends: gir1.2-xapp-1.0, avahi-daemon, mintupdate, network-manager, iproute2
+Recommends: gir1.2-xapp-1.0, python3-xlib, avahi-daemon, mintupdate, network-manager, iproute2
 Section: utils
 Priority: optional
 Description: Control this computer from an Android phone

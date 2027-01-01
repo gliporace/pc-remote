@@ -112,3 +112,9 @@ msgstr "Chiudendo questa finestra PC Remote resta attivo, con un'icona nel panne
 
 msgid "Closing this window leaves PC Remote running."
 msgstr "Chiudendo questa finestra PC Remote resta attivo."
+
+msgid "Keyboard"
+msgstr "Tastiera"
+
+msgid "Lets this phone type in any program, as if it were the keyboard of this computer."
+msgstr "Permette a questo telefono di scrivere in qualsiasi programma, come se fosse la tastiera di questo computer."

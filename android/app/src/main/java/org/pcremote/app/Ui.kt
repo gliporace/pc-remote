@@ -19,11 +19,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -79,6 +86,7 @@ fun App(model: AppViewModel) {
         is Screen.Pair -> PairScreen(model, screen, snackbar)
         is Screen.Details -> model.find(screen.fingerprint)?.let { DetailsScreen(model, it, snackbar) }
         is Screen.Rename -> model.find(screen.fingerprint)?.let { RenameScreen(model, it, snackbar) }
+        is Screen.Keyboard -> model.find(screen.fingerprint)?.let { KeyboardScreen(model, it, snackbar) }
     }
 }
 
@@ -236,6 +244,75 @@ private fun RenameScreen(model: AppViewModel, computer: Computer, snackbar: Snac
     }
 }
 
+// Keyboard
+
+@Composable
+private fun KeyboardScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
+    // What was typed since the cursor was last moved. Not saved anywhere, it may be a password.
+    var text by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    fun edit(new: String) {
+        model.type(computer, keystrokes(text, new))
+        text = new
+    }
+    fun type(key: String) {
+        model.type(computer, key)
+        text = ""
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(model.typingErrors) { text = "" }
+    Page(stringResource(R.string.keyboard_of, computer.label), snackbar, model::back) {
+        Text(stringResource(R.string.keyboard_help))
+        OutlinedTextField(
+            text, ::edit, Modifier.fillMaxWidth().focusRequester(focus),
+            label = { Text(stringResource(R.string.keyboard_hint)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { type(ENTER) }),
+        )
+        KeyRow {
+            KeyButton("Esc", R.string.key_escape) { type(ESCAPE) }
+            KeyButton("Tab", R.string.key_tab) { type(TAB) }
+            KeyButton("⌫", R.string.key_backspace) {
+                if (text.isEmpty()) type(BACKSPACE) else edit(text.substring(0, text.offsetByCodePoints(text.length, -1)))
+            }
+            KeyButton("⏎", R.string.key_enter) { type(ENTER) }
+        }
+        fun press(key: Key) {
+            model.press(computer, key)
+            text = ""
+        }
+        KeyRow {
+            KeyButton("←", R.string.key_left) { press(Key.LEFT) }
+            KeyButton("↑", R.string.key_up) { press(Key.UP) }
+            KeyButton("↓", R.string.key_down) { press(Key.DOWN) }
+            KeyButton("→", R.string.key_right) { press(Key.RIGHT) }
+        }
+        KeyRow {
+            KeyButton(stringResource(R.string.home_short), R.string.key_home) { press(Key.HOME) }
+            KeyButton(stringResource(R.string.end_short), R.string.key_end) { press(Key.END) }
+            KeyButton(stringResource(R.string.delete_short), R.string.key_delete) { type(DELETE) }
+        }
+    }
+}
+
+@Composable
+private fun KeyRow(content: @Composable RowScope.() -> Unit) =
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), content = content)
+
+@Composable
+private fun RowScope.KeyButton(text: String, @StringRes label: Int, onClick: () -> Unit) {
+    val description = stringResource(label)
+    FilledTonalButton(
+        onClick, Modifier.weight(1f).clearAndSetSemantics {
+            contentDescription = description
+            role = Role.Button
+            onClick { onClick(); true }
+        },
+        contentPadding = PaddingValues(4.dp),
+    ) { Text(text, maxLines = 1) }
+}
+
 // A computer
 
 @Composable
@@ -324,7 +401,17 @@ private fun Controls(model: AppViewModel, computer: Computer, state: ComputerSta
         }
     }
     state.system?.let { SystemCard(it) }
-    if (state.apps.isEmpty() && state.power.isEmpty() && state.updates == null) {
+    if (state.keyboard == true) {
+        Card({ model.show(Screen.Keyboard(computer.fingerprint)) }, Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                Icon(R.drawable.ic_keyboard)
+                Text(stringResource(R.string.keyboard), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    } else if (state.keyboard == false) {
+        Text(stringResource(R.string.keyboard_disabled), style = MaterialTheme.typography.bodySmall)
+    }
+    if (state.apps.isEmpty() && state.power.isEmpty() && state.updates == null && state.keyboard != true) {
         Text(stringResource(R.string.nothing_allowed))
         return
     }

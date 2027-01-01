@@ -39,6 +39,7 @@ sealed interface Screen {
 
     /** Also shown after pairing, to check the name. */
     data class Rename(val fingerprint: String) : Screen
+    data class Keyboard(val fingerprint: String) : Screen
 }
 
 data class Message(val text: Int, val argument: String? = null)
@@ -122,6 +123,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (val here = screen) {
             is Screen.Pair -> Screen.Add
             is Screen.Rename -> Screen.Details(here.fingerprint)
+            is Screen.Keyboard -> Screen.Details(here.fingerprint)
             else -> Screen.Home
         }
     )
@@ -265,6 +267,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun update(computer: Computer, upgrade: Boolean) = request(computer) { it.update(upgrade) }
+
+    // Keyboard
+
+    private sealed interface Stroke {
+        val computer: Computer
+
+        data class Text(override val computer: Computer, val text: String) : Stroke
+        data class Special(override val computer: Computer, val key: Key) : Stroke
+    }
+
+    private val strokes = ArrayDeque<Stroke>()
+    private var typing: Job? = null
+
+    /** Increased when something wasn't typed: what's on the computer isn't known anymore. */
+    var typingErrors by mutableStateOf(0)
+        private set
+
+    fun type(computer: Computer, text: String) {
+        if (text.isEmpty()) return
+        // While the computer is busy, join what comes next
+        val last = strokes.lastOrNull()
+        if (last is Stroke.Text && last.computer == computer) {
+            strokes[strokes.lastIndex] = last.copy(text = last.text + text)
+        } else {
+            strokes.addLast(Stroke.Text(computer, text))
+        }
+        sendStrokes()
+    }
+
+    fun press(computer: Computer, key: Key) {
+        strokes.addLast(Stroke.Special(computer, key))
+        sendStrokes()
+    }
+
+    /** One at a time, to keep the order. */
+    private fun sendStrokes() {
+        if (typing?.isActive == true) return
+        typing = viewModelScope.launch {
+            try {
+                while (true) {
+                    when (val stroke = strokes.removeFirstOrNull() ?: break) {
+                        is Stroke.Special -> api(stroke.computer).press(stroke.key)
+                        is Stroke.Text -> {
+                            val text = stroke.text
+                            val end = if (text.length <= 200) text.length else text.offsetByCodePoints(0, minOf(200, text.codePointCount(0, text.length)))
+                            if (end < text.length) strokes.addFirst(stroke.copy(text = text.substring(end)))
+                            api(stroke.computer).type(text.substring(0, end))
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                strokes.clear()
+                typingErrors++
+                message = errorMessage(e)
+            }
+        }
+    }
 
     fun cancelPower(computer: Computer) = request(computer) { it.cancelPower() }
 }

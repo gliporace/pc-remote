@@ -23,7 +23,7 @@ API_VERSION = 1
 MAX_BODY = 16 * 1024
 PAIRING_LIFETIME = 180  # seconds
 NONCE_SIZE = 32
-PERMISSIONS = ("apps", "power", "updates")
+PERMISSIONS = ("apps", "power", "updates")  # of a new phone. "keyboard" allows everything, so it has to be chosen.
 
 
 class ApiError(Exception):
@@ -355,6 +355,14 @@ class Handler(BaseHTTPRequestHandler):
         if request == ("POST", "/api/updates"):
             need("updates")
             backend.update(str(body.get("action", "")), device["name"])
+            return {"ok": True}
+        if request == ("POST", "/api/keyboard"):
+            need("keyboard")
+            # Either some text or the name of a key
+            if "key" in body:
+                backend.keyboard.press(str(body["key"]))
+            else:
+                backend.keyboard.type(str(body.get("text", "")))
             return {"ok": True}
         raise ApiError(404, "not_found")
 

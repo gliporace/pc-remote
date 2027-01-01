@@ -66,6 +66,15 @@ class AppTest {
     }
 
     @Test
+    fun keystrokes() {
+        assertEquals("c", keystrokes("ab", "abc"))
+        assertEquals("\b\bxc", keystrokes("abc", "axc"))
+        assertEquals("\b", keystrokes("a😀", "a"))
+        assertEquals("\b😁", keystrokes("a😀", "a😁")) // they start with the same surrogate
+        assertEquals("", keystrokes("a", "a"))
+    }
+
+    @Test
     fun remote() {
         androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(10, TimeUnit.SECONDS)
         click("Aggiungi un computer")
@@ -86,6 +95,34 @@ class AppTest {
         shot("2-details")
         click("App allowed")
         waitFor("App allowed avviato")
+
+        // What's typed gets to the computer, in order
+        fun typed(text: String) = waitUntil { File(directory, "typed").run { exists() && readText() == text } }
+        fun key(name: String) = compose.onNodeWithContentDescription(name).performScrollTo().performClick()
+        val field = compose.onNode(hasSetTextAction())
+        click("Tastiera")
+        waitFor("Tastiera di Salotto")
+        field.assertIsFocused()
+        "Perchè".forEach { field.performTextInput(it.toString()) }
+        field.performTextReplacement("Perché 😀")
+        typed("Perché 😀")
+        shot("9-keyboard")
+        key("Cancella indietro")
+        field.performTextInput("ok")
+        typed("Perché ok")
+        field.performImeAction()
+        typed("Perché ok\n")
+        field.assertTextContains("")
+        key("Cancella indietro")
+        typed("Perché ok")
+        key("Freccia sinistra")
+        key("Inizio riga")
+        waitUntil { File(directory, "keys").run { exists() && readText() == "left home" } }
+        val long = "Un testo lungo 😀 ".repeat(40)
+        field.performTextInput(long)
+        typed("Perché ok$long")
+        compose.onNodeWithContentDescription("Indietro").performClick()
+        waitFor("Alimentazione")
 
         click("Spegni")
         waitFor("Spegnere Salotto?")

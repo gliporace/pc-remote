@@ -139,6 +139,7 @@ class Application(Gtk.Application):
 
     def do_shutdown(self):
         self.stop_server()
+        self.backend.keyboard.close()
         Gtk.Application.do_shutdown(self)
 
     def on_window_closed(self, _window):
@@ -357,11 +358,18 @@ class SettingsWindow(Gtk.ApplicationWindow):
         for device in app.devices.list():
             row = Gtk.Box(spacing=12)
             row.pack_start(Gtk.Label(label=device["name"], xalign=0), True, True, 0)
-            for permission, text in (("apps", _("Applications")), ("power", _("Turn off")), ("updates", _("Updates"))):
+            row.pack_start(self.remove_button(self.on_remove_device, device["id"]), False, False, 0)
+            self.devices_box.pack_start(row, False, False, 0)
+            row = Gtk.Box(spacing=12)
+            permissions = [("apps", _("Applications")), ("power", _("Turn off")), ("updates", _("Updates"))]
+            if app.backend.keyboard.available():
+                permissions.append(("keyboard", _("Keyboard")))
+            for permission, text in permissions:
                 check = Gtk.CheckButton(label=text, active=permission in device["permissions"])
                 check.connect("toggled", self.on_permission, device["id"], permission)
+                if permission == "keyboard":
+                    check.set_tooltip_text(_("Lets this phone type in any program, as if it were the keyboard of this computer."))
                 row.pack_start(check, False, False, 0)
-            row.pack_start(self.remove_button(self.on_remove_device, device["id"]), False, False, 0)
             self.devices_box.pack_start(row, False, False, 0)
         for app_id in app.config["apps"]:
             info = find_app(app_id)
