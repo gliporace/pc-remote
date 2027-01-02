@@ -51,6 +51,7 @@ sealed interface Screen {
     /** Also shown after pairing, to check the name. */
     data class Rename(val fingerprint: String) : Screen
     data class Keyboard(val fingerprint: String) : Screen
+    data class Mouse(val fingerprint: String) : Screen
     data class Background(val fingerprint: String) : Screen
 }
 
@@ -138,6 +139,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is Screen.Rename -> Screen.Details(here.fingerprint)
             is Screen.Keyboard -> Screen.Details(here.fingerprint)
             is Screen.Background -> Screen.Details(here.fingerprint)
+            is Screen.Mouse -> Screen.Details(here.fingerprint)
             else -> Screen.Home
         }
     )
@@ -335,6 +337,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 strokes.clear()
                 typingErrors++
                 message = errorMessage(e)
+            }
+        }
+    }
+
+    // Mouse
+
+    private val mouseEvents = ArrayDeque<Pair<Computer, MouseEvent>>()
+    private var pointing: Job? = null
+    private var holding: Job? = null
+
+    /** Movements wait for the previous one to be sent, and are joined meanwhile: the pointer never lags behind. */
+    fun mouse(computer: Computer, event: MouseEvent) {
+        val last = mouseEvents.lastOrNull()
+        if (last != null && last.first == computer && last.second.button == null) {
+            mouseEvents[mouseEvents.lastIndex] = computer to event.copy(
+                dx = last.second.dx + event.dx, dy = last.second.dy + event.dy,
+                wheel = last.second.wheel + event.wheel, hwheel = last.second.hwheel + event.hwheel,
+            )
+        } else {
+            mouseEvents.addLast(computer to event)
+        }
+        if (pointing?.isActive == true) return
+        pointing = viewModelScope.launch {
+            try {
+                while (true) {
+                    val (target, next) = mouseEvents.removeFirstOrNull() ?: break
+                    api(target).mouse(next)
+                }
+            } catch (e: IOException) {
+                mouseEvents.clear()
+                holding?.cancel()
+                message = errorMessage(e)
+            }
+        }
+    }
+
+    /** Presses a button until it's released. The computer releases it by itself if it doesn't hear from the phone. */
+    fun hold(computer: Computer, button: MouseButton, pressed: Boolean) {
+        holding?.cancel()
+        mouse(computer, MouseEvent(button = button, action = if (pressed) ButtonAction.PRESS else ButtonAction.RELEASE))
+        if (pressed) {
+            holding = viewModelScope.launch {
+                while (true) {
+                    delay(2000)
+                    mouse(computer, MouseEvent())
+                }
             }
         }
     }

@@ -11,6 +11,9 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -21,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,9 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -48,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -101,6 +111,7 @@ fun App(model: AppViewModel) {
         is Screen.Details -> model.find(screen.fingerprint)?.let { DetailsScreen(model, it, snackbar) }
         is Screen.Rename -> model.find(screen.fingerprint)?.let { RenameScreen(model, it, snackbar) }
         is Screen.Keyboard -> model.find(screen.fingerprint)?.let { KeyboardScreen(model, it, snackbar) }
+        is Screen.Mouse -> model.find(screen.fingerprint)?.let { MouseScreen(model, it, snackbar) }
         is Screen.Background -> model.find(screen.fingerprint)?.let { BackgroundScreen(model, it, snackbar) }
     }
 }
@@ -278,7 +289,12 @@ private fun KeyboardScreen(model: AppViewModel, computer: Computer, snackbar: Sn
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(model.typingErrors) { text = "" }
-    Page(stringResource(R.string.keyboard_of, computer.label), snackbar, model::back) {
+    Page(
+        stringResource(R.string.keyboard_of, computer.label), snackbar, model::back,
+        actions = {
+            IconButton({ model.show(Screen.Mouse(computer.fingerprint)) }) { Icon(R.drawable.ic_mouse, R.string.mouse) }
+        },
+    ) {
         Text(stringResource(R.string.keyboard_help))
         OutlinedTextField(
             text, ::edit, Modifier.fillMaxWidth().focusRequester(focus),
@@ -328,6 +344,140 @@ private fun RowScope.KeyButton(text: String, @StringRes label: Int, onClick: () 
         },
         contentPadding = PaddingValues(4.dp),
     ) { Text(text, maxLines = 1) }
+}
+
+// Mouse
+
+@Composable
+private fun MouseScreen(model: AppViewModel, computer: Computer, snackbar: SnackbarHostState) {
+    Page(
+        stringResource(R.string.mouse_of, computer.label), snackbar, model::back,
+        actions = {
+            IconButton({ model.show(Screen.Keyboard(computer.fingerprint)) }) { Icon(R.drawable.ic_keyboard, R.string.keyboard) }
+        },
+        scrolls = false,
+    ) {
+        val description = stringResource(R.string.touchpad)
+        Surface(
+            Modifier.fillMaxWidth().weight(1f).systemGestureExclusion()
+                .semantics { contentDescription = description }
+                .touchpad(computer, { model.mouse(computer, it) }, { model.hold(computer, MouseButton.LEFT, it) }),
+            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Box(Modifier.padding(24.dp), Alignment.Center) {
+                Text(stringResource(R.string.touchpad_help), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            }
+        }
+        KeyRow {
+            for ((button, label) in listOf(
+                MouseButton.LEFT to R.string.button_left, MouseButton.MIDDLE to R.string.button_middle,
+                MouseButton.RIGHT to R.string.button_right,
+            )) {
+                HoldButton(computer, stringResource(label)) { model.hold(computer, button, it) }
+            }
+        }
+    }
+}
+
+/** A button which can be held, also while another finger uses the touchpad. */
+@Composable
+private fun RowScope.HoldButton(key: Any, text: String, onHold: (Boolean) -> Unit) {
+    var pressed by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        Modifier.weight(1f).height(64.dp)
+            .semantics {
+                role = Role.Button
+                onClick { onHold(true); onHold(false); true }
+            }
+            .pointerInput(key) {
+                detectTapGestures(onPress = {
+                    pressed = true
+                    onHold(true)
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        pressed = false
+                        onHold(false)
+                    }
+                })
+            },
+        shape = MaterialTheme.shapes.medium, color = if (pressed) colors.primary else colors.secondaryContainer,
+    ) {
+        Box(contentAlignment = Alignment.Center) { Text(text, maxLines = 1) }
+    }
+}
+
+/** Slow movements are precise, fast ones cross the screen. Takes dp and milliseconds, returns pixels of the computer. */
+internal fun pointerMovement(pan: Offset, elapsed: Long): Offset =
+    pan * (1f + (pan.getDistance() / elapsed * 1.5f).coerceAtMost(3f))
+
+/**
+ * Like the touchpad of a laptop: one finger moves the pointer, two turn the wheel, a tap clicks and a tap with two
+ * fingers is the right button. Touching for a while holds the left button, to drag.
+ */
+@Composable
+private fun Modifier.touchpad(key: Any, onEvent: (MouseEvent) -> Unit, onHold: (Boolean) -> Unit): Modifier {
+    val haptic = LocalHapticFeedback.current
+    return pointerInput(key) {
+        var rest = Offset.Zero // less than a pixel, for the next time
+        var wheel = Offset.Zero
+        awaitEachGesture {
+            val first = awaitFirstDown()
+            val holdAt = first.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+            var time = first.uptimeMillis
+            var fingers = 1
+            var total = Offset.Zero
+            var moving = false
+            var held = false
+            try {
+                while (true) {
+                    val event = if (moving || held || fingers > 1) {
+                        awaitPointerEvent()
+                    } else {
+                        withTimeoutOrNull((holdAt - time).coerceAtLeast(1)) { awaitPointerEvent() }
+                    }
+                    if (event == null) {
+                        held = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onHold(true)
+                        continue
+                    }
+                    val down = event.changes.filter { it.pressed }
+                    if (down.isEmpty()) break
+                    fingers = maxOf(fingers, down.size)
+                    val now = down.maxOf { it.uptimeMillis }
+                    val elapsed = (now - time).coerceAtLeast(1)
+                    time = now
+                    // A finger which has just arrived didn't move
+                    val pan = down.fold(Offset.Zero) { sum, change -> sum + change.positionChange() } / down.size.toFloat()
+                    event.changes.forEach { it.consume() }
+                    total += pan
+                    if (!moving && !held) {
+                        if (total.getDistance() < viewConfiguration.touchSlop) continue
+                        moving = true
+                    }
+                    if (fingers == 1 || held) {
+                        rest += pointerMovement(pan / density, elapsed)
+                        val dx = rest.x.toInt()
+                        val dy = rest.y.toInt()
+                        rest -= Offset(dx.toFloat(), dy.toFloat())
+                        if (dx != 0 || dy != 0) onEvent(MouseEvent(dx, dy))
+                    } else if (down.size > 1) {
+                        // What's on the screen follows the fingers
+                        wheel += pan / (density * 24)
+                        val x = wheel.x.toInt()
+                        val y = wheel.y.toInt()
+                        wheel -= Offset(x.toFloat(), y.toFloat())
+                        if (x != 0 || y != 0) onEvent(MouseEvent(wheel = y, hwheel = -x))
+                    }
+                }
+            } finally {
+                if (held) onHold(false)
+            }
+            if (!held && !moving) onEvent(MouseEvent(button = if (fingers > 1) MouseButton.RIGHT else MouseButton.LEFT))
+        }
+    }
 }
 
 // Background
@@ -503,6 +653,7 @@ private fun Controls(model: AppViewModel, computer: Computer, state: ComputerSta
     state.system?.let { SystemCard(it) }
     if (state.keyboard == true) {
         LinkCard(R.drawable.ic_keyboard, R.string.keyboard) { model.show(Screen.Keyboard(computer.fingerprint)) }
+        if (state.mouse == true) LinkCard(R.drawable.ic_mouse, R.string.mouse) { model.show(Screen.Mouse(computer.fingerprint)) }
     } else if (state.keyboard == false) {
         Text(stringResource(R.string.keyboard_disabled), style = MaterialTheme.typography.bodySmall)
     }

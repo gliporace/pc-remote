@@ -66,15 +66,6 @@ class AppTest {
     }
 
     @Test
-    fun keystrokes() {
-        assertEquals("c", keystrokes("ab", "abc"))
-        assertEquals("\b\bxc", keystrokes("abc", "axc"))
-        assertEquals("\b", keystrokes("a😀", "a"))
-        assertEquals("\b😁", keystrokes("a😀", "a😁")) // they start with the same surrogate
-        assertEquals("", keystrokes("a", "a"))
-    }
-
-    @Test
     fun remote() {
         androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(10, TimeUnit.SECONDS)
         click("Aggiungi un computer")
@@ -121,6 +112,63 @@ class AppTest {
         val long = "Un testo lungo 😀 ".repeat(40)
         field.performTextInput(long)
         typed("Perché ok$long")
+        compose.onNodeWithContentDescription("Indietro").performClick()
+        waitFor("Alimentazione")
+
+        // Mouse: where the pointer would be, the wheels, then the buttons
+        fun mouse() = File(directory, "mouse").run { if (exists()) readLines() else listOf("0 0 0 0") }
+        fun position() = mouse()[0].split(" ").map { it.toInt() }
+        fun buttons() = mouse().drop(1)
+        click("Mouse")
+        waitFor("Mouse di Salotto")
+        // A message would cover the buttons
+        compose.runOnUiThread { androidx.lifecycle.ViewModelProvider(compose.activity)[AppViewModel::class.java].message = null }
+        shot("11-mouse")
+        val pad = compose.onNodeWithContentDescription("Touchpad")
+        pad.performTouchInput { click() }
+        waitUntil { buttons() == listOf("left click") }
+        pad.performTouchInput {
+            down(0, center)
+            down(1, center + androidx.compose.ui.geometry.Offset(150f, 0f))
+            advanceEventTime(50)
+            up(0)
+            up(1)
+        }
+        waitUntil { buttons().drop(1) == listOf("right click") }
+        assertEquals(listOf(0, 0, 0, 0), position())
+        pad.performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(200f, -100f), 200) }
+        waitUntil { position()[0] > 50 && position()[1] < -25 }
+        assertEquals(listOf(0, 0), position().drop(2))
+        // Two fingers up: the page goes down
+        val before2 = position().take(2)
+        pad.performTouchInput {
+            val side = androidx.compose.ui.geometry.Offset(150f, 0f)
+            val step = androidx.compose.ui.geometry.Offset(0f, -30f)
+            down(0, center)
+            down(1, center + side)
+            repeat(10) {
+                updatePointerBy(0, step)
+                updatePointerBy(1, step)
+                move()
+            }
+            up(0)
+            up(1)
+        }
+        waitUntil { position()[2] < -3 }
+        assertEquals(before2 + 0, position().run { take(2) + last() })
+        assertEquals(2, buttons().size)
+        // Touch for a while and drag
+        pad.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(600)
+        waitUntil { buttons().drop(2) == listOf("left press") }
+        pad.performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(100f, 0f)) }
+        waitUntil { position()[0] > before2[0] }
+        pad.performTouchInput { up() }
+        waitUntil { buttons().drop(2) == listOf("left press", "left release") }
+        compose.onNodeWithText("Destro").performTouchInput { click() }
+        waitUntil { buttons().drop(4) == listOf("right press", "right release") }
+        compose.onNodeWithContentDescription("Tastiera").performClick()
+        waitFor("Tastiera di Salotto")
         compose.onNodeWithContentDescription("Indietro").performClick()
         waitFor("Alimentazione")
 

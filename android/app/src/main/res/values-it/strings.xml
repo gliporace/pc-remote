@@ -90,7 +90,7 @@
     <string name="keyboard_of">Tastiera di %1$s</string>
     <string name="keyboard_help">Quello che scrivi compare subito sul computer, nella finestra in uso in quel momento.</string>
     <string name="keyboard_hint">Scrivi qui</string>
-    <string name="keyboard_disabled">Per scrivere da qui, attiva “Tastiera” sotto il nome di questo telefono in PC Remote sul computer.</string>
+    <string name="keyboard_disabled">Per usare tastiera e mouse da qui, attiva “Tastiera e mouse” sotto il nome di questo telefono in PC Remote sul computer.</string>
     <string name="key_escape">Esc</string>
     <string name="key_tab">Tab</string>
     <string name="key_backspace">Cancella indietro</string>
@@ -116,6 +116,13 @@
     <string name="slideshow_help">Cambia lo sfondo da sola. Si ferma quando ne scegli uno.</string>
     <string name="my_backgrounds">I miei sfondi</string>
     <string name="system_backgrounds">Sfondi del sistema</string>
+    <string name="mouse">Mouse</string>
+    <string name="mouse_of">Mouse di %1$s</string>
+    <string name="touchpad">Touchpad</string>
+    <string name="touchpad_help">Muovi un dito per spostare il puntatore\nTocca per fare clic, con due dita per il tasto destro\nMuovi due dita per scorrere\nTieni premuto e poi muovi per trascinare</string>
+    <string name="button_left">Sinistro</string>
+    <string name="button_middle">Centrale</string>
+    <string name="button_right">Destro</string>
     <plurals name="available">
         <item quantity="one">%d aggiornamento disponibile</item>
         <item quantity="many">%d aggiornamenti disponibili</item>

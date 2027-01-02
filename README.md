@@ -1,6 +1,6 @@
 # PC Remote
 
-Start applications, type, change the background, install updates, see the status of your Linux computers and turn them on and off from an Android phone.
+Start applications, type, move the mouse, change the background, install updates, see the status of your Linux computers and turn them on and off from an Android phone.
 
 It's made of a small service for the desktop (Python and GTK, tested on Linux Mint 22.3 Cinnamon) and an Android app.
 
@@ -8,7 +8,7 @@ It's made of a small service for the desktop (Python and GTK, tested on Linux Mi
 
 There are no prebuilt packages: build them first, as described in [Development](#development).
 
-- **Computer:** `sudo apt install ./dist/pc-remote_3.5_all.deb`
+- **Computer:** `sudo apt install ./dist/pc-remote_3.6_all.deb`
 - **Phone** (Android 8 or later): copy `dist/pc-remote.apk` to the phone and open it.
 
 ## Usage
@@ -23,11 +23,17 @@ in, unless you turn off **Start automatically after login**. In its window you c
 To install updates from the phone, turn on **Allow phones to install updates**: it asks for the password of an administrator once.
 The list is the one of Linux Mint's Update Manager, without the updates you ignore there.
 
-### Keyboard
+### Keyboard and mouse
 
 What you write on the phone is typed right away on the computer, in the window which is in use there. To allow it, tick
-**Keyboard** under the name of the phone in the window of PC Remote: it's off until you choose it. Any character works,
+**Keyboard and mouse** under the name of the phone in the window of PC Remote: it's off until you choose it. Any character works,
 whatever the layout of the keyboard. It needs an X11 session (the default one of Linux Mint) and `python3-xlib`.
+
+The mouse screen works like the touchpad of a laptop:
+
+- move one finger to move the pointer, tap to click, tap with two fingers for the right button
+- move two fingers to scroll
+- touch and hold, then move, to drag. Or hold the left button below and move with another finger
 
 ### Background
 
@@ -73,7 +79,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8770 proto tcp
 - The connection is encrypted (TLS). Each computer has its own certificate, and the app only trusts the one it paired with.
 - Pairing compares a code computed from the certificate, so somebody in the middle is noticed.
 - Phones can only start the applications chosen on the computer, never other commands. The exception are those you allow to use
-  the keyboard: they can do anything you can do by typing, so only allow your own.
+  the keyboard and the mouse: they can do anything you can, so only allow your own.
 - What is typed from the phone isn't saved or logged.
 - Phones allowed to change the background can see small versions of the pictures in the folders of Cinnamon's background
   settings, often your Pictures folder.
@@ -88,7 +94,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8770 proto tcp
 - `usr/lib/pc-remote/server.py`: HTTPS/JSON server, pairing and paired phones
 - `usr/lib/pc-remote/service.py`: applications, power management, Avahi announcement
 - `usr/lib/pc-remote/pc-remote.py`: background process and settings window
-- `usr/lib/pc-remote/keyboard.py`: types what comes from the phones
+- `usr/lib/pc-remote/keyboard.py`, `mouse.py`: type and move the pointer for the phones
 - `usr/lib/pc-remote/wallpaper.py`: lists and changes the background (Cinnamon)
 - `usr/lib/pc-remote/system_status.py`, `updates.py`, `wake.py`: status of the computer, updates, Wake-on-LAN
 - `usr/lib/pc-remote/pc-remote-update`, `pc-remote-admin`: the parts which run as root, through polkit

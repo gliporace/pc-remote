@@ -7,6 +7,7 @@ import time
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from keyboard import Keyboard
+from mouse import Mouse
 from server import API_VERSION, ApiError
 from system_status import SystemStatus
 from updates import Updates
@@ -104,6 +105,7 @@ class Backend:
         self.system = SystemStatus()
         self.wake = Wake()
         self.keyboard = Keyboard()
+        self.mouse = Mouse()
         self.wallpaper = Wallpaper(on_main)
         self.pending = None
         self.timer = 0
@@ -137,6 +139,7 @@ class Backend:
             "wake": self.wake.get()["address"] if "power" in permissions else None,
             # These are None if this computer can't do it
             "keyboard": "keyboard" in permissions if self.keyboard.available() else None,
+            "mouse": "keyboard" in permissions if self.mouse.available() else None,
             "wallpaper": "wallpaper" in permissions if self.wallpaper.available() else None,
         }
 

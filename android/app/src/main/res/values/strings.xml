@@ -90,7 +90,7 @@
     <string name="keyboard_of">Keyboard of %1$s</string>
     <string name="keyboard_help">What you write is typed right away on the computer, in the window which is in use there.</string>
     <string name="keyboard_hint">Write here</string>
-    <string name="keyboard_disabled">To type from here, tick “Keyboard” under the name of this phone in PC Remote on the computer.</string>
+    <string name="keyboard_disabled">To use the keyboard and the mouse from here, tick “Keyboard and mouse” under the name of this phone in PC Remote on the computer.</string>
     <string name="key_escape">Escape</string>
     <string name="key_tab">Tab</string>
     <string name="key_backspace">Backspace</string>
@@ -116,6 +116,13 @@
     <string name="slideshow_help">Changes the background by itself. It stops when you choose one.</string>
     <string name="my_backgrounds">My backgrounds</string>
     <string name="system_backgrounds">Backgrounds of the system</string>
+    <string name="mouse">Mouse</string>
+    <string name="mouse_of">Mouse of %1$s</string>
+    <string name="touchpad">Touchpad</string>
+    <string name="touchpad_help">Move a finger to move the pointer\nTap to click, with two fingers for the right button\nMove two fingers to scroll\nTouch and hold, then move, to drag</string>
+    <string name="button_left">Left</string>
+    <string name="button_middle">Middle</string>
+    <string name="button_right">Right</string>
     <plurals name="available">
         <item quantity="one">%d update available</item>
         <item quantity="other">%d updates available</item>

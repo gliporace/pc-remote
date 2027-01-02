@@ -24,7 +24,7 @@ MAX_BODY = 16 * 1024
 MAX_IMAGE = 16 * 1024 * 1024
 PAIRING_LIFETIME = 180  # seconds
 NONCE_SIZE = 32
-PERMISSIONS = ("apps", "power", "updates", "wallpaper")  # of a new phone. "keyboard" allows everything, so it has to be chosen.
+PERMISSIONS = ("apps", "power", "updates", "wallpaper")  # of a new phone. "keyboard", also for the mouse, allows everything, so it has to be chosen.
 
 
 class ApiError(Exception):
@@ -391,6 +391,10 @@ class Handler(BaseHTTPRequestHandler):
                 backend.wallpaper.set_slideshow(body["slideshow"] is True)
             else:
                 backend.wallpaper.set(str(body.get("id", "")))
+            return {"ok": True}
+        if request == ("POST", "/api/mouse"):
+            need("keyboard")
+            backend.mouse.handle(body)
             return {"ok": True}
         if request == ("POST", "/api/keyboard"):
             need("keyboard")

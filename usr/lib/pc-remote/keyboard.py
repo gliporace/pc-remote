@@ -22,6 +22,10 @@ CONTROLS = {"\b": "BackSpace", "\t": "Tab", "\n": "Return", "\x1b": "Escape", "\
 KEYS = {"left": "Left", "right": "Right", "up": "Up", "down": "Down", "home": "Home", "end": "End"}
 
 
+def x11_available():
+    return Display is not None and bool(os.environ.get("DISPLAY")) and os.environ.get("XDG_SESSION_TYPE") != "wayland"
+
+
 def char_keysym(char):
     code = ord(char)
     return code if 0x20 <= code <= 0x7e or 0xa0 <= code <= 0xff else 0x1000000 | code
@@ -39,7 +43,7 @@ class Keyboard:
         self.assigned = {}  # keysym -> keycode, the least recently used first
 
     def available(self):
-        return Display is not None and bool(os.environ.get("DISPLAY")) and os.environ.get("XDG_SESSION_TYPE") != "wayland"
+        return x11_available()
 
     def type(self, text):
         if not text or len(text) > MAX_TEXT or any(

@@ -76,6 +76,7 @@ data class ComputerState(
     val wake: WakeAddress? = null,
     // Whether they're allowed, null if the computer can't do it
     val keyboard: Boolean? = null,
+    val mouse: Boolean? = null,
     val wallpaper: Boolean? = null,
 )
 
@@ -88,6 +89,20 @@ data class Wallpapers(val items: List<Wallpaper>, val current: String?, val slid
 
 /** Keys which don't correspond to a character. */
 enum class Key { LEFT, RIGHT, UP, DOWN, HOME, END }
+
+enum class MouseButton { LEFT, MIDDLE, RIGHT }
+
+enum class ButtonAction { CLICK, PRESS, RELEASE }
+
+/** Done in this order. The wheel is positive up and right. */
+data class MouseEvent(
+    val dx: Int = 0,
+    val dy: Int = 0,
+    val wheel: Int = 0,
+    val hwheel: Int = 0,
+    val button: MouseButton? = null,
+    val action: ButtonAction = ButtonAction.CLICK,
+)
 
 const val BACKSPACE = "\b"
 const val TAB = "\t"
@@ -235,6 +250,7 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
             updates = json.optJSONObject("updates")?.let(::parseUpdates),
             wake = json.optJSONObject("wake")?.run { WakeAddress(getString("mac"), getString("broadcast")) },
             keyboard = if (json.isNull("keyboard")) null else json.getBoolean("keyboard"),
+            mouse = if (json.isNull("mouse")) null else json.getBoolean("mouse"),
             wallpaper = if (json.isNull("wallpaper")) null else json.getBoolean("wallpaper"),
         )
     }
@@ -291,6 +307,18 @@ class Api(val address: String, val port: Int, fingerprint: String?, private val 
 
     suspend fun type(text: String) {
         execute(postRequest("keyboard", "text" to text), onceClient)
+    }
+
+    suspend fun mouse(event: MouseEvent) {
+        val body = mutableListOf<Pair<String, Any>>(
+            "dx" to event.dx.coerceIn(-10000, 10000), "dy" to event.dy.coerceIn(-10000, 10000),
+            "wheel" to event.wheel.coerceIn(-50, 50), "hwheel" to event.hwheel.coerceIn(-50, 50),
+        )
+        if (event.button != null) {
+            body += "button" to event.button.name.lowercase()
+            body += "action" to event.action.name.lowercase()
+        }
+        execute(postRequest("mouse", *body.toTypedArray()), onceClient)
     }
 
     suspend fun press(key: Key) {

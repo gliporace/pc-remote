@@ -180,6 +180,7 @@ class Application(Gtk.Application):
     def do_shutdown(self):
         self.stop_server()
         self.backend.keyboard.close()
+        self.backend.mouse.close()
         Gtk.Application.do_shutdown(self)
 
     def on_window_closed(self, _window):
@@ -403,14 +404,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
             grid = Gtk.Grid(row_spacing=6, column_spacing=12)
             permissions = [("apps", _("Applications")), ("power", _("Turn off")), ("updates", _("Updates"))]
             if app.backend.keyboard.available():
-                permissions.append(("keyboard", _("Keyboard")))
+                permissions.append(("keyboard", _("Keyboard and mouse")))
             if app.backend.wallpaper.available():
                 permissions.append(("wallpaper", _("Background")))
             for i, (permission, text) in enumerate(permissions):
                 check = Gtk.CheckButton(label=text, active=permission in device["permissions"])
                 check.connect("toggled", self.on_permission, device["id"], permission)
                 if permission == "keyboard":
-                    check.set_tooltip_text(_("Lets this phone type in any program, as if it were the keyboard of this computer."))
+                    check.set_tooltip_text(_("Lets this phone use any program, as if it were the keyboard and the mouse of this computer."))
                 grid.attach(check, i % 3, i // 3, 1, 1)
             self.devices_box.pack_start(grid, False, False, 0)
         for app_id in app.config["apps"]:

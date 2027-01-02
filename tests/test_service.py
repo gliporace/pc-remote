@@ -6,7 +6,7 @@ Needs a display. Use its own bus, so it doesn't meet the installed service:
     dbus-run-session -- tests/test_service.py [directory of the code]
     dbus-run-session -- tests/test_service.py --serve DIRECTORY   (for the test of the Android app)
 
-The keyboard is only tested with PC_REMOTE_TEST_KEYBOARD=1, because it types in the window which has the focus:
+The keyboard and the mouse are only tested with PC_REMOTE_TEST_KEYBOARD=1, because they act on the window which has the focus:
 set it in a nested display (Xephyr with a window manager).
 """
 import ctypes
@@ -53,6 +53,7 @@ import server
 import service
 from service import on_main
 
+import mouse as module_mouse
 import updates
 import wake
 
@@ -384,9 +385,116 @@ def test_wallpaper(app, ident):
     app.devices.set_permission(ident, "wallpaper", True)
 
 
+class FakeMouse:
+    """Only remembers where the pointer would be and what was done"""
+    def __init__(self):
+        self.x = self.y = self.wheel = self.hwheel = 0
+        self.buttons = []
+
+    def available(self):
+        return True
+
+    def handle(self, event):
+        self.x += event.get("dx", 0)
+        self.y += event.get("dy", 0)
+        self.wheel += event.get("wheel", 0)
+        self.hwheel += event.get("hwheel", 0)
+        if "button" in event:
+            self.buttons.append("%s %s" % (event["button"], event["action"]))
+        if SERVE:
+            Path(SERVE, "mouse.tmp").write_text("\n".join([f"{self.x} {self.y} {self.wheel} {self.hwheel}"] + self.buttons))
+            os.replace(SERVE + "/mouse.tmp", SERVE + "/mouse")
+
+    def close(self):
+        pass
+
+
+def test_mouse(app):
+    """After test_keyboard, which gives the permission"""
+    check("mouse allowed", call("/api/state")[1]["mouse"] is True)
+    if not REAL_KEYBOARD:
+        check("moves", call("/api/mouse", {"dx": 3, "dy": -2})[0] == 200 and (app.backend.mouse.x, app.backend.mouse.y) == (3, -2))
+        print("SKIP real mouse")
+        return
+    for body in ({"dx": 1.5}, {"dx": "1"}, {"dy": True}, {"dx": 10001}, {"wheel": 51}, {"button": "x"},
+                 {"button": "left", "action": "x"}, {"button": ["left"]}):
+        check("refused %r" % body, call("/api/mouse", body) == (400, {"error": "bad_request"}))
+    events = []
+
+    def create():
+        window = Gtk.Window(title="Mouse test", default_width=400, default_height=300)
+        window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.SCROLL_MASK)
+        window.connect("button-press-event", lambda _w, e: events.append((e.type.value_nick, e.button)) or True)
+        window.connect("button-release-event", lambda _w, e: events.append((e.type.value_nick, e.button)) or True)
+        window.connect("scroll-event", lambda _w, e: events.append(e.direction.value_nick) or True)
+        window.show_all()
+        window.present()
+        return window
+
+    window = on_main(create)
+    time.sleep(.7)
+
+    def position():
+        return tuple(on_main(lambda: window.get_display().get_default_seat().get_pointer().get_position())[1:])
+
+    def done():
+        time.sleep(.2)
+        result = list(events)
+        events.clear()
+        return result
+
+    call("/api/mouse", {"dx": -5000, "dy": -5000})
+    check("pointer in the corner", position() == (0, 0), position())
+    call("/api/mouse", {"dx": 100, "dy": 50})
+    call("/api/mouse", {"dx": -7, "dy": 3})
+    check("pointer moved", position() == (93, 53), position())
+    origin = on_main(lambda: window.get_window().get_origin())
+    call("/api/mouse", {"dx": origin[1] + 50 - 93, "dy": origin[2] + 50 - 53})
+    done()
+    press, release = "button-press", "button-release"
+    for button, number in (("left", 1), ("middle", 2), ("right", 3)):
+        call("/api/mouse", {"button": button})
+        result = done()
+        check(button + " click", result == [(press, number), (release, number)], result)
+    call("/api/mouse", {"wheel": 2, "hwheel": -1})
+    call("/api/mouse", {"wheel": -1, "hwheel": 1})
+    result = done()
+    check("wheel", result == ["up", "up", "left", "down", "right"], result)
+    call("/api/mouse", {"button": "left", "action": "press"})
+    call("/api/mouse", {"dx": 30, "dy": 10})
+    result = done()
+    check("holds", result == [(press, 1)], result)
+    call("/api/mouse", {"button": "left", "action": "release"})
+    call("/api/mouse", {"button": "left", "action": "release"})
+    result = done()
+    check("releases", result == [(release, 1)], result)
+    module_mouse.HOLD_TIMEOUT = 1
+    call("/api/mouse", {"button": "left", "action": "press"})
+    time.sleep(.7)
+    call("/api/mouse", {})
+    time.sleep(.5)
+    result = done()
+    check("still held", result == [(press, 1)], result)
+    time.sleep(.7)
+    result = done()
+    check("released without news", result == [(release, 1)], result)
+    connection = connect()
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    start = time.monotonic()
+    for i in range(200):
+        connection.request("POST", "/api/mouse", json.dumps({"dx": 1 if i % 2 else -1}), headers)
+        connection.getresponse().read()
+    elapsed = time.monotonic() - start
+    connection.close()
+    check("fast enough", elapsed < 2, elapsed)
+    print("     %.1f ms for each movement" % (elapsed * 5))
+    on_main(window.destroy)
+
+
 def test_keyboard(app, ident):
     check("no keyboard by default", call("/api/state")[1]["keyboard"] is False
           and call("/api/keyboard", {"text": "a"})[0] == 403)
+    check("no mouse by default", call("/api/state")[1]["mouse"] is False and call("/api/mouse", {"dx": 1})[0] == 403)
     app.devices.set_permission(ident, "keyboard", True)
     check("keyboard allowed", call("/api/state")[1]["keyboard"] is True)
     if not REAL_KEYBOARD:
@@ -675,6 +783,7 @@ def test(app):
     ident = app.devices.list()[0]["id"]
     test_wallpaper(app, ident)
     test_keyboard(app, ident)
+    test_mouse(app)
     on_main(window.refresh)
     on_main(window.present)
     screenshot(window, "permissions")
@@ -751,6 +860,7 @@ def main(app):
     app.backend.wake = FakeWake()
     if not REAL_KEYBOARD:
         app.backend.keyboard = FakeKeyboard()
+        app.backend.mouse = FakeMouse()
     try:
         serve(app) if SERVE else test(app)
     except BaseException:
